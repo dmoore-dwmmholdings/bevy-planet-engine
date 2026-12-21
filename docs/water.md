@@ -14,7 +14,11 @@
 
 `World.profile.water` holds the physical calibration. The compact demo world has a 100 km radius, 9.81 m/s² surface gravity and a 10 m/s reference wind. These are independent game parameters. Changing a root's display scale does not stretch a 50 m wave into a 100 m wave in physical units. Set the radius to 6,371,000 m for an Earth-sized globe. At the same camera altitude in radii many wavelengths will then fall below a pixel.
 
-The 16 wave modes span 0.62 to 8 times the peak angular frequency of a Pierson–Moskowitz spectrum. The peak frequency in cycles per second is 0.13 g/U, where U is the reference wind times the magnitude of the weather wind multiplier. Each mode uses deep-water dispersion ω² = gk. Its local phase follows signed great-circle distance, and its amplitude comes from integrating a logarithmic frequency bin. Wave phases advance in real seconds. Wind below 0.5 m/s turns the wind sea off. The model assumes fully developed wind waves and omits refraction, bathymetric shoaling and a breaking-wave solver. Foam is a visual approximation.
+The 64 wave modes span 0.62 to 8 times the peak angular frequency of a Pierson–Moskowitz spectrum. The peak frequency in cycles per second is 0.13 g/U, where U is the reference wind times the magnitude of the weather wind multiplier. Each mode uses deep-water dispersion ω² = gk. Its local phase follows signed great-circle distance, and its amplitude comes from integrating a logarithmic frequency bin. Successive frequencies sample different directions around the prevailing wind, with a wider spread for short waves. The world seed determines the phases and directions. Wave phases advance in real seconds. Wind below 0.5 m/s turns the wind sea off. The model assumes fully developed wind waves and omits refraction, bathymetric shoaling and a breaking-wave solver. Foam is a visual approximation.
+
+The shader filters each wave along its projected direction. Subpixel waves widen the sun's reflection while larger waves still tilt the surface. Wind-driven ripples and foam use warped 3D coordinates tied to the planet. Whitecaps depend on the compression of overlapping waves. Breaking surf fades with depth, and the wet strip of sand follows the waterline.
+
+A Fresnel term blends sky reflections with light from the water and submerged terrain. The shallow-water color depends on optical depth and a procedural seabed. Reflections use a sky gradient, a sun highlight and a sample of the cloud layer along the reflected ray. They omit mountains, boats and other scene geometry.
 
 For a perturber of mass ratio m at distance d in planet radii, the equilibrium height is R m (3 cos² θ − 1) / (2 d³). The plugin uses current transforms and mass ratios of moons and suns. Body masses are in the same game units and the primary must have positive mass. The per-body axial contribution is capped at 4 m before applying the tidal gain to keep the demo's compressed orbits usable. The viewer uses a four-minute moon orbit and a distant solar source. Basin resonance, phase lags and tidal currents are outside this approximation.
 
@@ -52,6 +56,14 @@ let stored_m3 = rivers.storage_m3();
 In an existing scene query `Rivers` on a planet's surface child. Its `network()` becomes available after background generation. Each reach exposes local endpoints, its receiver, storage, discharge and speed. Rebuild a standalone network when changing the terrain or physical radius.
 
 ## Repeat the visual checks
+
+[![Wind ripples, cloud shadows and shallows around a coastal island](water-island.png)](water-island.png)
+
+```sh
+cargo run --locked -- --planet --altitude 0.009 --yaw -15 --tilt 72 --time 36 --capture island.png
+```
+
+For the same coastline with a calm surface, add `--sea-wind 0`. To compare foam coverage, try `--sea-wind 16`.
 
 ```sh
 cargo run --locked -- --river --clear --time 0 --capture river.png

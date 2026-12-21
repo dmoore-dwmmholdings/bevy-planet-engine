@@ -24,18 +24,34 @@ impl Default for WaterSettings {
     }
 }
 
-pub const MODES: usize = 16;
+// Keep in sync with the Sea uniform in surface.wesl.
+pub const MODES: usize = 64;
 
-#[derive(Clone, Copy, Debug, Default, ShaderType)]
+#[derive(Clone, Copy, Debug, ShaderType)]
 pub struct Ocean {
     /// Local great-circle propagation axes and angular wave numbers in rad/m.
     pub axes: [Vec4; MODES],
-    /// Amplitude (m), phase (rad), angular frequency (rad/s).
+    /// Amplitude (m), phase (rad), angular frequency (rad/s), and the
+    /// summed slope variance from this frequency to the end of the band.
     pub waves: [Vec4; MODES],
     /// Symmetric, trace-free equilibrium tide tensor, in meters.
     pub tide: [Vec4; 3],
     /// Physical radius, tidal gain, river gain and surface gravity.
     pub scale: Vec4,
+    /// Prevailing direction in body space and effective speed in m/s.
+    pub wind: Vec4,
+}
+
+impl Default for Ocean {
+    fn default() -> Self {
+        Self {
+            axes: [Vec4::ZERO; MODES],
+            waves: [Vec4::ZERO; MODES],
+            tide: [Vec4::ZERO; 3],
+            scale: Vec4::ZERO,
+            wind: Vec4::ZERO,
+        }
+    }
 }
 
 #[derive(Debug, Default, Clone, Copy)]
@@ -70,22 +86,34 @@ impl World {
         if speed < 0.5 {
             return result;
         }
+        let heading = 0.32_f32;
+        let along = Vec3::new(heading.cos(), 0., heading.sin()) * wind.signum();
+        let across = along.cross(Vec3::Y);
+        result.wind = along.extend(speed);
+        let rotation = TAU * unit(self.seed ^ 0x4aec);
         let peak = TAU * 0.13 * gravity / speed;
         let log_step = (8.0_f32 / 0.62).ln() / MODES as f32;
         for i in 0..MODES {
             let key = self.seed ^ ((i as u32 + 1) * 3241);
-            let omega = peak * 0.62 * ((i as f32 + 0.5) * log_step).exp();
+            let omega = peak * 0.62 * ((i as f32 + 0.2 + 0.6 * unit(key ^ 31)) * log_step).exp();
             let k = omega * omega / gravity;
             let spectrum =
                 0.0081 * gravity.powi(2) * (-1.25 * (peak / omega).powi(4)).exp() / omega.powi(5);
             let a = (2. * spectrum * omega * log_step).sqrt();
-            let angle = 0.32 + 1.7 * (unit(key) - 0.5);
-            let axis = Vec3::new(angle.cos(), 0.85 * (unit(key ^ 17) - 0.5), angle.sin())
-                .normalize()
-                * wind.signum();
+            // Successive frequencies spiral around the wind axis. A broad
+            // spread near the peak prevents a single family of long ridges.
+            let azimuth = rotation + i as f32 * 2.399_963_1 + 0.5 * unit(key);
+            let spread = (0.32 + 0.85 * unit(key ^ 17)) * (omega / peak).sqrt().min(1.28);
+            let lateral = across * azimuth.cos() + Vec3::Y * azimuth.sin();
+            let axis = along * spread.cos() + lateral * spread.sin();
             result.axes[i] = axis.extend(k);
             let phase = (TAU * unit(key ^ 48) - seconds * omega).rem_euclid(TAU);
             result.waves[i] = Vec4::new(a, phase, omega, 0.);
+        }
+        let mut variance = 0.;
+        for (a, w) in result.axes.iter().zip(&mut result.waves).rev() {
+            variance += 0.5 * (a.w * w.x).powi(2);
+            w.w = variance;
         }
         result
     }
@@ -149,6 +177,34 @@ mod tests {
         bigger.profile.weather.wind = 0.;
         assert_eq!(bigger.ocean(5.).sample(p).wave_m, 0.);
     }
+    #[test]
+    fn peak_waves_cover_multiple_directions_and_preserve_energy() {
+        let mut world = World::default();
+        for seed in [0, 1, 42, 32841, u32::MAX] {
+            world.seed = seed;
+            let ocean = world.ocean(0.);
+            let mut energy = 0.;
+            let mut lateral = Vec2::ZERO;
+            let mut last_k = 0.;
+            for (axis, wave) in ocean.axes.iter().zip(ocean.waves) {
+                // The shader stops at the first unresolved frequency.
+                assert!(axis.w > last_k);
+                last_k = axis.w;
+                let dir = axis.truncate();
+                assert!(dir.is_normalized());
+                let side = ocean.wind.truncate().cross(Vec3::Y);
+                let components = Vec2::new(dir.dot(side), dir.y);
+                lateral += components * components * wave.x.powi(2);
+                energy += wave.x.powi(2);
+            }
+            assert!(lateral.min_element() > 0.08 * energy);
+            // Integral of the PM spectrum over positive angular frequencies.
+            let peak = TAU * 0.13 * ocean.scale.w / ocean.wind.w;
+            let variance = 0.0081 * ocean.scale.w.powi(2) / (5. * peak.powi(4));
+            assert!((0.5 * energy / variance - 1.).abs() < 0.03);
+        }
+    }
+
     #[test]
     fn tides_have_two_maxima_and_inverse_cube_falloff() {
         let mut sea = World::default().ocean(0.);

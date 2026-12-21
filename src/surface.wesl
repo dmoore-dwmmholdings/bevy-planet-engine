@@ -15,10 +15,11 @@ struct Climate {
 @group(constants::MATERIAL_BIND_GROUP) @binding(6) var<uniform> env: Climate;
 
 struct Sea {
-    axes: array<vec4f,16>,
-    waves: array<vec4f,16>,
+    axes: array<vec4f,64>,
+    waves: array<vec4f,64>,
     tide: array<vec4f,3>,
     scale: vec4f,
+    wind: vec4f,
 }
 @group(constants::MATERIAL_BIND_GROUP) @binding(10) var<uniform> sea: Sea;
 
@@ -27,21 +28,38 @@ fn tide_m(p:vec3f)->f32 {
     return dot(tensor_p,p);
 }
 
-// XYZ are tangent slopes, W is vertical displacement in meters.
-// Filter modes whose wavelengths cannot be resolved at this footprint.
-fn swell(p:vec3f, footprint:f32)->vec4f {
-    var result=vec4f(0.0);
-    for(var i=0;i<16;i++){
+struct Swell {
+    slope: vec3f,
+    height: f32,
+    compression: f32,
+    unresolved: f32,
+}
+
+// The pixel footprint stretches along the sight line near the horizon.
+// Project it onto each wave direction, preserving cross-view detail.
+fn swell(p:vec3f, footprint:f32, sight:vec3f)->Swell {
+    var result:Swell;
+    if sea.wind.w==0.0 {return result;}
+    for(var i=0;i<64;i++){
         let a=sea.axes[i];
-        let weight=1.0-smoothstep(0.85,2.9,a.w*footprint);
-        if weight>0.0 {
-            let w=sea.waves[i];
-            let d=clamp(dot(a.xyz,p),-1.0,1.0);
-            let phase=asin(d)*sea.scale.x*a.w+w.y;
-            let tangent=(a.xyz-p*d)*inverseSqrt(max(0.000001,1.0-d*d));
-            result+=vec4f(tangent*(a.w*cos(phase)),sin(phase))*(weight*w.x);
+        let span=a.w*footprint;
+        let w=sea.waves[i];
+        if span>=3.1 {
+            result.unresolved+=w.w;
+            break;
         }
+        let d=clamp(dot(a.xyz,p),-1.0,1.0);
+        let tangent=(a.xyz-p*d)*inverseSqrt(max(0.000001,1.0-d*d));
+        let stretch=dot(sight,tangent);
+        let weight=1.0-smoothstep(0.8,3.1,span*sqrt(1.0+stretch*stretch));
+        let phase=asin(d)*sea.scale.x*a.w+w.y;
+        let height=sin(phase)*weight*w.x;
+        result.height+=height;
+        result.slope+=tangent*(a.w*cos(phase)*weight*w.x);
+        result.compression+=a.w*height;
+        result.unresolved+=0.5*(1.0-weight*weight)*(w.x*a.w)*(w.x*a.w);
     }
+    result.unresolved=sqrt(result.unresolved);
     return result;
 }
 
@@ -57,8 +75,8 @@ fn vertex(input:Vertex)->VertexOutput {
             let p=normalize(pos);
             let base=mesh_functions::mesh_position_local_to_world(model,vec4f(pos,1.0));
             let dist=distance(view.world_position,base.xyz)/center_radius.w;
-            let waves=swell(p,dist*sea.scale.x*0.006);
-            let level=(tide_m(p)+waves.w)/sea.scale.x;
+            let waves=swell(p,dist*sea.scale.x*0.006,vec3f(0.0));
+            let level=(tide_m(p)+waves.height)/sea.scale.x;
             pos+=p*(max(v.uv.x,level)-max(0.0,v.uv.x));
         }
     }
@@ -370,6 +388,96 @@ fn atmosphere(end: vec3f, eye: vec3f, distance_to_eye: f32, jitter: f32) -> Tran
     return result;
 }
 
+// Specular sky and sun. A shell intersection samples the same weather
+// field used overhead. Broaden the solar reflection as waves fall below
+// a pixel so that glints merge into a continuous path out to the horizon.
+fn water_light(p:vec3f,n:vec3f,eye:vec3f,body:vec3f,rough:f32,close:f32)->vec3f {
+    let sun=sun_layer.xyz;
+    let mu=saturate(dot(n,eye));
+    let ray=reflect(-eye,n);
+    let up=saturate(dot(ray,p));
+    let horizon=exp(-5.0*up);
+    var sky_color=mix(0.38*env.sky.rgb,0.42*env.sky.rgb+vec3f(0.29,0.31,0.32),horizon);
+    if close>0.0 && weather.y*forecast.state.w>0.0 && up>0.0 {
+        let t=sqrt(up*up+0.036324)-up;
+        let cloud=cloud_density(p+t*ray,false,0.0).x;
+        let cover=close*smoothstep(0.0,0.2,up)*(1.0-exp(-cloud*0.006));
+        sky_color=mix(sky_color,vec3f(0.69,0.73,0.76),cover);
+    }
+    let fresnel=0.0204+0.9796*pow(1.0-mu,5.0);
+    // A normalized glossy lobe, with a softer halo from small ripples.
+    let off_axis=1.0-saturate(dot(ray,sun));
+    let width=rough*rough;
+    let spark=0.008*exp(-off_axis/width)/width+0.16*exp(-16.0*off_axis);
+    let sun_color=vec3f(1.0,0.92,0.78)*spark*(0.7+3.1*fresnel);
+    let day=smoothstep(-0.05,0.09,dot(p,sun));
+    return mix(body,sky_color*min(1.0,env.sky.w)*day,0.84*fresnel)+sun_color*day;
+}
+
+fn ocean_color(p:vec3f,eye:vec3f,waves:Swell,depth:f32,pixel:f32,range:f32)->vec3f {
+    let sun=sun_layer.xyz;
+    let day=saturate(dot(p,sun));
+    let near=1.0-smoothstep(0.04,0.30,range);
+    let wind=sea.wind.w;
+    let active_sea=smoothstep(0.0,7.0,wind);
+    let meters=p*sea.scale.x;
+    let drift=sea.wind.xyz*(weather.x*wind);
+    let grazing=saturate(abs(dot(p,eye)));
+    let projected=pixel/max(0.055,grazing);
+    let chop=active_sea*(1.0-smoothstep(2.0,21.0,sqrt(projected*pixel)));
+    var surface_slope=waves.slope;
+    var foam=0.0;
+    var glimmer=0.0;
+    if chop>0.0 {
+        // Warp two different ripple scales by a slower, traveling gust
+        // field. These are body-local positions, continuous over the poles.
+        let gust=field((meters-drift*0.47)*0.00048);
+        let wake=field((meters-drift*0.24)*0.0102+0.37*gust.rgb);
+        let spray=field((meters.zxy-drift.zxy*0.13)*0.037+0.24*wake.gbr);
+        let fine=1.0-smoothstep(0.65,3.6,pixel);
+        let ripple=(wake.rgb-0.5)+fine*(spray.gbr-0.5);
+        let strength=0.14+0.31*gust.r;
+        surface_slope+=chop*strength*(ripple-p*dot(p,ripple));
+        glimmer=chop*(gust.g-0.5);
+        // Wind foam forms where short waves crowd together, independent
+        // of the absolute height of a passing long swell.
+        let froth=0.56*wake.g+0.44*mix(0.5,spray.r,fine);
+        let breaking=waves.compression+0.32*(froth-0.5)+0.15*(gust.r-0.5);
+        let caps=smoothstep(0.30,0.51,breaking)*smoothstep(4.0,19.0,wind);
+        let surf_width=(2.0+0.48*wind)*(0.44+1.02*gust.g+0.30*(wake.r-0.5));
+        let wash=1.0-smoothstep(0.0,surf_width*1.5,depth);
+        let lace=smoothstep(0.25,0.65,froth+0.52*waves.compression);
+        let breaker=exp(-abs(depth-surf_width+1.7*(froth-0.5))*0.64);
+        let surf=wash*(0.12+0.69*lace*lace)+0.59*lace*breaker;
+        foam=chop*saturate(surf+caps*(0.42+0.66*lace));
+    }
+    // At grazing angles a pixel covers many crests. Limit the variance of
+    // the reflected horizon as their projected spacing collapses.
+    let visibility=mix(1.0,0.14,smoothstep(7.0,68.0,projected));
+    let normal=normalize(p-surface_slope*visibility);
+    let rough=0.024+0.030*active_sea+mix(0.125,waves.unresolved,visibility)*active_sea;
+    // Light returning from the bottom vanishes first in the red channel.
+    // Broad submerged banks and fine sand modulate the bottom, not the sky.
+    var body=env.colors[0].rgb*0.75;
+    if depth<650.0 {
+        let bank=field(p*38.7);
+        let reef=field(p.zxy*185.3+0.79*bank.rgb);
+        let bed=mix(0.57,1.29,smoothstep(0.25,0.75,0.61*bank.g+0.39*reef.r));
+        let path=depth*(1.0+0.24*(1.0-abs(dot(p,eye))));
+        let shelf=exp(-path*0.012);
+        let trans=exp(-path*vec3f(0.13,0.045,0.031));
+        body=mix(body,env.colors[1].rgb*bed,shelf);
+        body=mix(body,env.colors[2].rgb*bed*0.81,trans);
+    }
+    let direct=saturate(dot(normal,sun));
+    let scatter=max(0.0,waves.compression)*day*(0.23+0.77*saturate(dot(sun,-eye)));
+    let underwater=body*(0.012+0.75*day+0.56*direct+0.25*glimmer*day)
+        +env.colors[1].rgb*scatter*0.76;
+    let water=water_light(p,normal,eye,underwater,rough,near);
+    let bubbles=vec3f(0.82,0.94,0.99)*(0.01+0.55*day+0.78*direct);
+    return mix(water,bubbles,foam);
+}
+
 // Packet zero stores grid resolution. Each bin contains a contiguous range
 // of (head + width, outlet + cumulative length, flow) triples.
 @group(constants::MATERIAL_BIND_GROUP) @binding(11) var<storage,read> channels:array<vec4f>;
@@ -419,18 +527,18 @@ fn stream(p:vec3f,range:f32,light:f32,land_color:vec3f)->vec3f {
     return mix(land_color,mix(wet,glimmer*(0.05+light),mask),1.0-smoothstep(0.52,1.5,range));
 }
 
-fn planet(p: vec3f, n: vec3f, eye: vec3f, data: vec2f, range: f32) -> vec3f {
+fn planet(p: vec3f, n: vec3f, eye: vec3f, data: vec2f, range: f32, angular_pixel:f32) -> vec3f {
     let sun = sun_layer.xyz;
     let q = p*(1.0+max(0.0,data.x));
     let zoom=1.0-smoothstep(0.03,0.36,range);
     let fine = detail(p*1.1,n)+0.45*detail(p*4.8,n)+env.climate.w*close_detail(q,n,range);
     let slope = 1.0-clamp(dot(n,p),0.0,1.0);
-    var waves=vec4f(0.0);
+    var waves:Swell;
     var level=0.0;
+    let pixel=range*sea.scale.x*angular_pixel;
     if data.x<0.002 && env.style.x!=3.0 {
-        let pixel=range*sea.scale.x*0.00087/max(0.13,abs(dot(p,eye)));
-        waves=swell(p,pixel);
-        level=(tide_m(p)+waves.w)/sea.scale.x;
+        waves=swell(p,pixel,eye/max(0.04,abs(dot(p,eye))));
+        level=(tide_m(p)+waves.height)/sea.scale.x;
     }
     let elevation=data.x-level+fine.w*mix(0.00085,0.000016,zoom);
     let region = fractal(p*18.0 + weather.z)-0.5;
@@ -442,7 +550,7 @@ fn planet(p: vec3f, n: vec3f, eye: vec3f, data: vec2f, range: f32) -> vec3f {
     let polar = 1.0-smoothstep(-0.05,0.08,heat);
     let cold = heat-elevation*42.0+0.46*slope;
     let snow = 1.0-smoothstep(-0.08,0.19,cold);
-    let normal=normalize(mix(p-waves.xyz,n+(0.29+0.27*zoom)*fine.xyz,land));
+    let normal=normalize(mix(p-waves.slope,n+(0.29+0.27*zoom)*fine.xyz,land));
     let nl = dot(p,sun);
     let day = smoothstep(-0.09,0.08,nl);
     let light = (max(0.0,dot(normal,sun))+0.10*zoom*max(0.0,nl))*day;
@@ -483,21 +591,19 @@ fn planet(p: vec3f, n: vec3f, eye: vec3f, data: vec2f, range: f32) -> vec3f {
     }
 
     let shelf = exp(min(0.0,elevation)*690.0);
-    let ocean = mix(env.colors[0].rgb,env.colors[1].rgb,shelf);
-    let glint = max(dot(reflect(-sun,normal),eye),0.0);
-    let reflection = (0.23*pow(glint,36.0)+2.7*pow(glint,360.0))*(1.0-land)*day;
-    let base = mix(mix(ocean,soil,land),env.colors[7].rgb,polar);
-    var color = base*(vec3f(0.008,0.014,0.028)+1.44*light)+vec3f(1.0,0.91,0.76)*reflection;
-    if range<0.36 && land<1.0 && env.style.x!=3.0 {
-        let depth=max(0.0,-elevation)*sea.scale.x;
-        let crest=smoothstep(0.20,0.82,waves.w);
-        let wash=1.0-smoothstep(0.0,6.0,depth);
-        let foam=wash*(0.23+0.73*crest)+0.6*crest*smoothstep(0.11,0.24,length(waves.xyz));
-        let grazing=pow(1.0-clamp(dot(eye,normal),0.0,1.0),4.0);
-        let reflected=env.sky.rgb*env.sky.w*(0.045+0.51*grazing);
-        color*=max(0.45,1.0+zoom*(1.0-land)*(1.0-polar)*2.9*dot(waves.xyz,eye));
-        color+=zoom*(1.0-land)*(1.0-polar)*day*(vec3f(0.75,0.85,0.94)*foam*light+reflected);
+    let lighting=vec3f(0.008,0.014,0.028)+1.44*light;
+    var color=soil*lighting;
+    if env.style.x==3.0 {
+        color=mix(mix(env.colors[0].rgb,env.colors[1].rgb,shelf)*lighting,color,land);
+    } else if polar<1.0 {
+        let depth=-elevation*sea.scale.x;
+        let damp=1.0-smoothstep(0.0,3.0+0.22*sea.wind.w,-depth);
+        color*=1.0-0.42*zoom*damp;
+        if land<1.0 {
+            color=mix(ocean_color(p,eye,waves,max(0.0,depth),pixel,range),color,land);
+        }
     }
+    color=mix(color,env.colors[7].rgb*lighting,polar);
     if land>0.0 && env.style.x!=3.0 {
         color=mix(color,stream(p,range,light,color),land*(1.0-polar));
     }
@@ -581,6 +687,7 @@ fn fragment(in: VertexOutput) -> @location(0) vec4f {
     let p = normalize(offset);
     let eye = local_dir(normalize(view.world_position-pos));
     let n = local_dir(normalize(in.world_normal));
+    let angular_pixel=max(length(dpdx(eye)),length(dpdy(eye)));
     let layer = sun_layer.w;
     if layer>4.5 {return corona(offset,eye);}
     if layer>3.5 {return vec4f(photosphere(p,eye),1.0);}
@@ -596,5 +703,5 @@ fn fragment(in: VertexOutput) -> @location(0) vec4f {
     let range = length(view.world_position-pos)/center_radius.w;
     if layer>0.5 {return vec4f(moon(p,n,eye,in.uv.y,range),1.0);}
     let air=atmosphere(offset,eye,range,jitter);
-    return vec4f(air.radiance+air.transmission*planet(p,n,eye,in.uv,range),1.0);
+    return vec4f(air.radiance+air.transmission*planet(p,n,eye,in.uv,range,angular_pixel),1.0);
 }

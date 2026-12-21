@@ -50,6 +50,11 @@ pub struct Surface {
     pub inverse_rotation: Vec4,
     #[uniform(6)]
     pub climate: Climate,
+    #[texture(7, dimension = "3d")]
+    #[sampler(8)]
+    pub volume: Handle<Image>,
+    #[uniform(9)]
+    pub forecast: crate::WeatherFrame,
     pub blend: bool,
 }
 impl Material for Surface {
@@ -88,6 +93,67 @@ pub fn rock_map() -> Image {
     image.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
         address_mode_u: ImageAddressMode::Repeat,
         address_mode_v: ImageAddressMode::Repeat,
+        ..ImageSamplerDescriptor::linear()
+    });
+    image
+}
+
+/// A shared 1 MiB toroidal volume. R/G contain independent, band-limited
+/// gradient noise and B/A contain inverted cellular distances at two scales.
+pub fn cloud_map() -> Image {
+    use crate::noise::{periodic, unit};
+    const N: u32 = 64;
+    fn cells(p: Vec3, n: i32) -> f32 {
+        let p = p * n as f32;
+        let base = p.floor().as_ivec3();
+        let mut best = 1.;
+        for z in -1..=1 {
+            for y in -1..=1 {
+                for x in -1..=1 {
+                    let cell = base + IVec3::new(x, y, z);
+                    let c = cell.rem_euclid(IVec3::splat(n)).as_uvec3();
+                    let id = c.x + 32 * c.y + 1024 * c.z;
+                    let point = cell.as_vec3()
+                        + 0.08
+                        + 0.84 * Vec3::new(unit(id ^ 814), unit(id ^ 61434), unit(id ^ 13748));
+                    best = f32::min(best, p.distance_squared(point));
+                }
+            }
+        }
+        1. - best.sqrt()
+    }
+    let mut bytes = Vec::with_capacity((N * N * N * 4) as usize);
+    for z in 0..N {
+        for y in 0..N {
+            for x in 0..N {
+                let p = (Vec3::new(x as f32, y as f32, z as f32) + 0.5) / N as f32;
+                let band = |seed| {
+                    0.5 + 0.52 * periodic(p * 6., seed, 6)
+                        + 0.27 * periodic(p * 12., seed + 1, 12)
+                        + 0.13 * periodic(p * 24., seed + 2, 24)
+                };
+                bytes.extend(
+                    [band(76), band(255), cells(p, 7), cells(p, 15)]
+                        .map(|v| (v * 255.).round() as u8),
+                );
+            }
+        }
+    }
+    let mut image = Image::new(
+        Extent3d {
+            width: N,
+            height: N,
+            depth_or_array_layers: N,
+        },
+        TextureDimension::D3,
+        bytes,
+        TextureFormat::Rgba8Unorm,
+        RenderAssetUsages::RENDER_WORLD,
+    );
+    image.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
+        address_mode_u: ImageAddressMode::Repeat,
+        address_mode_v: ImageAddressMode::Repeat,
+        address_mode_w: ImageAddressMode::Repeat,
         ..ImageSamplerDescriptor::linear()
     });
     image

@@ -27,13 +27,25 @@ fn gradient(cell: IVec3, d: Vec3, seed: u32) -> f32 {
 }
 
 pub fn noise(p: Vec3, seed: u32) -> f32 {
+    lattice(p, seed, None)
+}
+
+pub fn periodic(p: Vec3, seed: u32, period: i32) -> f32 {
+    lattice(p, seed, Some(period))
+}
+
+fn lattice(p: Vec3, seed: u32, period: Option<i32>) -> f32 {
     let corner = p.floor();
     let d = p - corner;
     let t = d * d * d * (d * (d * 6.0 - 15.0) + 10.0);
     let edge = |y, z| {
         let eval = |x| {
             let offset = IVec3::new(x, y, z);
-            gradient(corner.as_ivec3() + offset, d - offset.as_vec3(), seed)
+            let mut cell = corner.as_ivec3() + offset;
+            if let Some(n) = period {
+                cell = cell.rem_euclid(IVec3::splat(n));
+            }
+            gradient(cell, d - offset.as_vec3(), seed)
         };
         eval(0).lerp(eval(1), t.x)
     };

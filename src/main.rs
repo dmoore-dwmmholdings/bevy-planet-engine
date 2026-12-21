@@ -303,6 +303,7 @@ fn setup(
         },
     ));
     let detail = images.add(rock_map());
+    let volume = images.add(bevy_planet_engine::material::cloud_map());
     commands.insert_resource(Generation {
         displayed: v.world,
         task: None,
@@ -324,6 +325,8 @@ fn setup(
             sun_layer: v.sun_dir().extend(layer as u8 as f32),
             weather: v.weather(),
             detail: detail.clone(),
+            volume: volume.clone(),
+            forecast: v.world.weather(v.time),
             inverse_rotation: Vec4::W,
             climate: v.world.profile.into(),
             blend: layer == Layer::Air,
@@ -532,6 +535,7 @@ fn animate(
     for (_, s) in surfaces.iter_mut() {
         s.sun_layer = v.sun_dir().extend(s.sun_layer.w);
         s.weather = v.weather();
+        s.forecast = v.world.weather(v.time);
         s.climate = v.world.profile.into();
     }
 }

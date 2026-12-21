@@ -33,6 +33,7 @@ impl Default for SkySettings {
 #[derive(Resource)]
 struct Materials {
     detail: Handle<Image>,
+    volume: Handle<Image>,
     sphere: Handle<Mesh>,
     shell: Handle<Mesh>,
 }
@@ -60,6 +61,7 @@ fn prepare(
 ) {
     commands.insert_resource(Materials {
         detail: images.add(rock_map()),
+        volume: images.add(crate::material::cloud_map()),
         sphere: meshes.add(Sphere::new(1.0).mesh().ico(52).unwrap()),
         shell: meshes.add(atmosphere_mesh()),
     });
@@ -85,6 +87,8 @@ fn surface(shared: &Materials, layer: f32) -> Surface {
         sun_layer: Vec3::Y.extend(layer),
         weather: Vec4::ZERO,
         detail: shared.detail.clone(),
+        volume: shared.volume.clone(),
+        forecast: default(),
         inverse_rotation: Vec4::W,
         climate: crate::Profile::default().into(),
         blend: layer == 2.0 || layer == 5.0,
@@ -211,6 +215,7 @@ fn illuminate(
             s.inverse_rotation = Vec4::from_array(inverse.to_array());
             if let BodyKind::Planet(world) | BodyKind::Moon(world) = body.kind {
                 s.climate = world.profile.into();
+                s.forecast = world.weather(settings.seconds);
             }
             s.weather = Vec4::new(
                 settings.seconds,

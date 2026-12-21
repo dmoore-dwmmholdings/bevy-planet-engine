@@ -78,14 +78,106 @@ fn detail(p: vec3f, n: vec3f) -> vec4f {
     return vec4f(g-n*dot(g,n),dot(weights,vec3f(a.z,b.z,c.z)));
 }
 
-fn clouds(p: vec3f) -> f32 {
-    if weather.y * env.climate.z < 0.001 {return 0.0;}
-    let angle = weather.x*0.015 + 0.46*p.y + 0.065*sin(9.0*p.y);
-    let q = vec3f(p.x*cos(angle)-p.z*sin(angle),p.y,p.x*sin(angle)+p.z*cos(angle));
-    let pos = q*6.0 + weather.z;
-    let warp = vec3f(fractal(pos),fractal(pos+47.0),fractal(pos-14.0));
-    let cover = fractal(pos*1.8+warp*4.2);
-    return saturate(weather.y*env.climate.z*smoothstep(0.51,0.75,cover)*smoothstep(0.31,0.59,warp.x));
+struct Forecast {
+    systems: array<vec4f,4>,
+    state: vec4f,
+}
+@group(constants::MATERIAL_BIND_GROUP) @binding(7) var volume: texture_3d<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(8) var volume_sampler: sampler;
+@group(constants::MATERIAL_BIND_GROUP) @binding(9) var<uniform> forecast: Forecast;
+
+fn field(uvw:vec3f) -> vec4f {
+    return textureSampleLevel(volume,volume_sampler,uvw,0.0);
+}
+
+// Match WeatherFrame::sample. Twist the cloud coordinates around the
+// strongest nearby pressure system, with opposite spin in each hemisphere.
+fn storm_field(p:vec3f) -> vec4f {
+    var strength=0.0;
+    var warped=p;
+    for(var k=0;k<4;k++) {
+        let system=forecast.systems[k];
+        let axis=system.xyz;
+        let d=distance(axis,p);
+        let ring=(1.0-smoothstep(0.065,0.39,d))*smoothstep(0.013,0.054,d);
+        if system.w*ring>strength {
+            strength=system.w*ring;
+            let theta=sign(axis.y)*strength*(1.0-smoothstep(0.015,0.39,d))*2.7;
+            let center=dot(axis,p)*axis;
+            warped=center+(p-center)*cos(theta)+cross(axis,p)*sin(theta);
+        }
+    }
+    return vec4f(warped,strength);
+}
+
+// Extinction per body radius. X contains condensed water, Y rain shafts.
+fn cloud_density(q:vec3f, fine:bool, close:f32) -> vec2f {
+    let r=length(q);
+    let h=r-1.0;
+    if h<0.0 || h>0.041 {return vec2f(0.0);}
+    let climate=forecast.state;
+    let system=storm_field(q/r);
+    let storm=system.w;
+    let rain=smoothstep(0.30,0.89,storm);
+    if h<0.012 && rain==0.0 {return vec2f(0.0);}
+    let p=system.xyz;
+    let drift=climate.y;
+    let jet=drift+0.065*sin(8.0*p.y+drift*1.7)+0.012*sin(22.0*p.y-drift*2.5)+h*0.38;
+    let wind=vec3f(p.x*cos(jet)-p.z*sin(jet),p.y,p.x*sin(jet)+p.z*cos(jet));
+    let seed=fract(weather.z*vec3f(0.713,0.527,0.239));
+    let circulation=field(wind*0.89+seed+climate.x*0.0014);
+    let curl=wind+0.077*(circulation.rgb-0.5);
+    let macro_cloud=field(curl*1.56+seed);
+    let lift=saturate(circulation.g*0.82+0.52*storm+env.climate.x*0.12);
+    let base=0.012+0.004*macro_cloud.g-0.005*rain;
+    let billow=field(curl*6.1+seed+0.021*drift);
+    let top=base+0.004+0.014*lift+0.009*storm+0.007*(billow.b-0.35);
+    if h>top {return vec2f(0.0);}
+    let height=(h-base)/(top-base);
+    let humidity=0.055*env.climate.y+0.32*(climate.w-1.0);
+    let coverage=0.61*circulation.r+0.39*macro_cloud.g+humidity+0.23*storm;
+    let shape=field(curl*4.85+seed+vec3f(0.0,-h*5.6,climate.x*0.005));
+    let shaft=rain*smoothstep(0.31,0.73,shape.r+0.22*macro_cloud.b)*(1.0-smoothstep(0.0,0.22,height));
+    if height<0.0 {return vec2f(0.0,shaft*62.0);}
+    let envelope=smoothstep(0.0,0.16,height)*(1.0-smoothstep(0.33,1.0,height));
+    let body=coverage+0.27*(shape.r-0.5)+0.17*(shape.b-0.5)+0.08*(macro_cloud.a-0.5);
+    var density=body-0.551-0.13*(1.0-envelope);
+    if fine && density > -0.08 {
+        let small=field(curl*14.0+seed+vec3f(drift*0.32,-h*12.0,0.0));
+        density+=0.10*(small.b-0.5)+0.065*(small.a-0.5)+0.055*(small.g-0.5);
+        let wisps=field(curl*49.0+seed+vec3f(0.0,-h*35.0,drift*0.64));
+        density+=0.065*(wisps.b+wisps.r-1.0);
+        if close>0.0 {
+            // Resolve the edge in 3D when flying through a cloud bank.
+            let uv=wind*(1.0+h)+seed;
+            let lobes=field(uv*22.0+vec3f(0.0,-climate.x*0.015,0.0));
+            let fringe=field(uv*88.0+0.41*lobes.rgb+vec3f(0.0,-climate.x*0.038,0.0));
+            density+=close*(0.19*(lobes.b-0.5)+0.12*(lobes.r-0.5)+0.105*(fringe.b+fringe.r-1.0));
+        }
+    }
+    let water=smoothstep(-0.05,0.16,density)*envelope*min(1.0,climate.w*1.6);
+    return vec2f(water*(310.0+220.0*storm),shaft*62.0);
+}
+
+// Sample along the actual light path so cloud shadows separate from
+// the cloud layer near the terminator.
+fn cloud_light(q:vec3f, surface:bool) -> f32 {
+    let sun=sun_layer.xyz;
+    let b=dot(q,sun);
+    let top=1.041;
+    let path=clamp(sqrt(max(0.0,b*b+top*top-dot(q,q)))-b,0.0,0.15);
+    let step_len=path*0.25;
+    var depth=0.0;
+    for(var j=0;j<4;j++){
+        let a=f32(j)*0.25;
+        let h=select(path*(a*a+a*0.25+0.03125),(f32(j)+0.5)*step_len,surface);
+        let segment=select(path*(a*0.5+0.0625),step_len,surface);
+        let sample_pos=q+h*sun;
+        depth+=cloud_density(sample_pos,false,0.0).x*segment;
+    }
+    if surface {return 0.32+0.68*exp(-depth);}
+    // A broad secondary lobe approximates light leaking through dense clouds.
+    return 0.78*exp(-0.94*depth)+0.22*exp(-0.18*depth);
 }
 
 fn close_detail(p: vec3f, n: vec3f, range: f32) -> vec4f {
@@ -135,7 +227,7 @@ fn moon(p: vec3f, n: vec3f, eye: vec3f, albedo: f32, range: f32) -> vec3f {
 // in local units. Directions point from the camera toward the fragment.
 fn air_density(radius: f32) -> vec2f {
     let h = max(0.0,radius-1.0);
-    return exp(-h*vec2f(86.0,295.0))*env.sky.w;
+    return exp(-h*vec2f(86.0,295.0))*vec2f(1.0,forecast.state.z)*env.sky.w;
 }
 
 fn beta_r() -> vec3f {
@@ -171,9 +263,10 @@ struct Transport {
     transmission: vec3f,
 }
 
-fn atmosphere(end: vec3f, eye: vec3f, distance_to_eye: f32) -> Transport {
+fn atmosphere(end: vec3f, eye: vec3f, distance_to_eye: f32, jitter: f32) -> Transport {
     var result=Transport(vec3f(0.0),vec3f(1.0));
-    if env.sky.w<=0.0 { return result; }
+    let cloudy=weather.y*forecast.state.w>0.0;
+    if !cloudy && env.sky.w<=0.0 { return result; }
     // Stop at the real displaced surface or far side of the air shell.
     let b=dot(end,eye);
     let span=min(distance_to_eye,max(0.0,sqrt(max(0.0,b*b+1.1449-dot(end,end)))-b));
@@ -181,18 +274,42 @@ fn atmosphere(end: vec3f, eye: vec3f, distance_to_eye: f32) -> Transport {
     let mu=clamp(dot(-eye,sun_layer.xyz),-1.0,1.0);
     let rayleigh=0.75*(1.0+mu*mu);
     let mie=phase_hg(mu,0.76);
-    let step_len=span/14.0;
-    for(var i=0; i<14; i++) {
-        let q=start-eye*((f32(i)+0.5)*step_len);
-        let air=air_density(length(q));
+    let steps=select(14.0,clamp(16.0+210.0*span,18.0,72.0),cloudy);
+    // Concentrate steps around an observer under the clouds. Finer
+    // samples here keep the nearest billows from breaking into screen noise.
+    let bias=0.86*(1.0-smoothstep(1.03,1.075,length(end+eye*distance_to_eye)));
+    let step_len=span/steps;
+    let phase=0.54+0.21*phase_hg(mu,0.67)+0.25*phase_hg(mu,-0.28);
+    for(var i=0; i<i32(ceil(steps)); i++) {
+        let u=f32(i)/steps;
+        let v=min((f32(i)+1.0)/steps,1.0);
+        let along=f32(i)*step_len*(1.0-bias*(1.0-u));
+        let width=span*(v-u)*(1.0-bias*(1.0-u-v));
+        let shift=mix(jitter,0.5,0.63*bias);
+        let q=start-eye*(along+width*select(0.5,shift,cloudy));
+        let r=length(q);
+        let air=air_density(r);
         let molecular=air.x*beta_r();
         let aerosol=air.y*5.0;
-        let extinction=molecular+aerosol;
+        var extinction=molecular+aerosol;
         let sunlight=sun_transmission(q);
-        let source=(molecular*rayleigh+aerosol*0.84*mie)*sunlight;
-        let attenuation=exp(-extinction*step_len);
+        var source=(molecular*rayleigh+aerosol*0.84*mie)*sunlight;
+        if cloudy && r<1.041 {
+            let close=1.0-smoothstep(0.045,0.28,distance_to_eye-span+along);
+            let water=cloud_density(q,true,close);
+            if water.x+water.y>0.0 {
+                let light=cloud_light(q,false);
+                let day=smoothstep(-0.19,0.43,dot(q,sun_layer.xyz));
+                let bounce=(vec3f(0.28)+0.17*env.sky.rgb)*(0.02+day)*(0.38+0.62*smoothstep(1.009,1.032,r));
+                let direct=sunlight*(phase*light*1.42)*(1.0-0.5*close*(1.0-light));
+                source+=water.x*(bounce+direct)+water.y*(0.45*bounce+0.29*direct);
+                extinction+=water.x+water.y;
+            }
+        }
+        let attenuation=exp(-extinction*width);
         result.radiance+=result.transmission*source*(1.0-attenuation)/max(extinction,vec3f(0.00001));
         result.transmission*=attenuation;
+        if max(result.transmission.x,max(result.transmission.y,result.transmission.z))<0.003 {break;}
     }
     return result;
 }
@@ -259,10 +376,7 @@ fn planet(p: vec3f, n: vec3f, eye: vec3f, data: vec2f, range: f32) -> vec3f {
     let glint = max(dot(reflect(-sun,normal),eye),0.0);
     let reflection = (0.23*pow(glint,36.0)+2.7*pow(glint,360.0))*(1.0-land)*day;
     let base = mix(mix(ocean,soil,land),env.colors[7].rgb,polar);
-    let shade = clouds(normalize(p+0.013*sun));
-    let cover = clouds(normalize(p+0.012*eye))*smoothstep(0.02,0.11,range);
     var color = base*(vec3f(0.008,0.014,0.028)+1.44*light)+vec3f(1.0,0.91,0.76)*reflection;
-    color *= 1.0-0.58*shade;
     if range<0.36 && land<1.0 && env.style.x!=3.0 {
         // Cross swells in sphere-local space. Use the same phase to light
         // the flanks and scatter foam along the crest of each wave.
@@ -281,6 +395,9 @@ fn planet(p: vec3f, n: vec3f, eye: vec3f, data: vec2f, range: f32) -> vec3f {
         color+=tide*light*(vec3f(0.63,0.78,0.82)*foam+env.sky.rgb*0.19*max(0.0,face));
     }
     color*=mix(vec3f(1.0),sun_transmission(q),day);
+    if weather.y*forecast.state.w>0.0 && nl>0.0 && length(q)<1.041 {
+        color*=cloud_light(q,true);
+    }
     // Molten channels and bioluminescent forest margins remain visible at night.
     if env.style.x==3.0 {
         let crust = smoothstep(-0.22,0.21,region+fine.w*0.32);
@@ -291,8 +408,6 @@ fn planet(p: vec3f, n: vec3f, eye: vec3f, data: vec2f, range: f32) -> vec3f {
         color += vec3f(0.22,0.93,0.82)*smoothstep(0.18,0.44,region+fine.w*0.17)*canopy*land*(1.0-day*0.88);
         color += vec3f(0.025,1.35,0.85)*veins;
     }
-    let air = env.sky.rgb;
-    color = mix(color,(vec3f(1.18)+air*0.22)*(0.012+max(0.0,nl)),cover);
     return color;
 }
 
@@ -363,8 +478,9 @@ fn fragment(in: VertexOutput) -> @location(0) vec4f {
     if layer>4.5 {return corona(offset,eye);}
     if layer>3.5 {return vec4f(photosphere(p,eye),1.0);}
     if layer>2.5 {return vec4f(sky(-eye),1.0);}
+    let jitter=0.13+0.74*fract(52.982*fract(dot(in.position.xy,vec2f(0.06711056,0.00583715))));
     if layer>1.5 {
-        let air=atmosphere(offset,eye,length(view.world_position-pos)/center_radius.w);
+        let air=atmosphere(offset,eye,length(view.world_position-pos)/center_radius.w,jitter);
         let tr=air.transmission;
         let opacity=clamp(1.0-min(tr.x,min(tr.y,tr.z)),0.0,1.0);
         // AlphaMode::Blend expects straight color.
@@ -372,6 +488,6 @@ fn fragment(in: VertexOutput) -> @location(0) vec4f {
     }
     let range = length(view.world_position-pos)/center_radius.w;
     if layer>0.5 {return vec4f(moon(p,n,eye,in.uv.y,range),1.0);}
-    let air=atmosphere(offset,eye,range);
+    let air=atmosphere(offset,eye,range,jitter);
     return vec4f(air.radiance+air.transmission*planet(p,n,eye,in.uv,range),1.0);
 }

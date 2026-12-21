@@ -1,0 +1,301 @@
+use crate::noise::{fbm, noise, unit};
+use bevy::{
+    asset::RenderAssetUsages,
+    mesh::{Indices, PrimitiveTopology},
+    prelude::*,
+};
+use hexasphere::shapes::IcoSphere;
+use std::f32::consts::TAU;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Body {
+    Planet,
+    Moon,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct World {
+    pub seed: u32,
+    /// Sea level as a fraction of planet radius.
+    pub sea_level: f32,
+    pub impacts: u32,
+}
+
+impl Default for World {
+    fn default() -> Self {
+        Self {
+            seed: 42,
+            sea_level: 0.002,
+            impacts: 1600,
+        }
+    }
+}
+
+fn smooth_min(a: f32, b: f32, k: f32) -> f32 {
+    let overlap = (k - (a - b).abs()).max(0.0);
+    a.min(b) - overlap * overlap / (4.0 * k)
+}
+
+fn ramp(low: f32, high: f32, x: f32) -> f32 {
+    let t = ((x - low) / (high - low)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+fn sites(seed: u32, count: u32) -> Vec<Vec3> {
+    (0..count)
+        .map(|i| {
+            let id = i.wrapping_mul(3) ^ seed;
+            let y = 1.0 - 2.0 * (i as f32 + 0.5) / count as f32;
+            let phi = i as f32 * 2.3999631 + TAU * unit(seed);
+            let r = (1.0 - y * y).sqrt();
+            let jitter = Vec3::new(unit(id), unit(id ^ 0xa351), unit(id ^ 0xe551)) - 0.5;
+            (Vec3::new(r * phi.cos(), y, r * phi.sin()) + jitter * 2.5 / (count as f32).sqrt())
+                .normalize()
+        })
+        .collect()
+}
+
+#[derive(Clone, Copy)]
+struct Impact {
+    center: Vec3,
+    radius: f32,
+    depth: f32,
+}
+
+impl Impact {
+    fn profile(self, d: f32) -> f32 {
+        // d is in crater radii. Blend the flat floor into the bowl and round
+        // the lip where the bowl meets the decaying blanket of ejecta.
+        let bowl = -smooth_min(0.7, 1.0 - d * d, 0.2);
+        let rim = 0.24 * ((1.55 - d) / 0.55).max(0.0).powi(3);
+        let peak = ramp(0.06, 0.13, self.radius) * 0.24 * (1.0 - ramp(0.0, 0.23, d));
+        (smooth_min(bowl, rim, 0.18) + peak) * self.depth
+    }
+}
+
+// Bin the support of each crater in a Cartesian grid so a sample only
+// evaluates nearby impacts, even when thousands dot the surface.
+const SIDE: usize = 24;
+fn cell(p: Vec3) -> UVec3 {
+    ((p + 1.0) * (SIDE as f32 * 0.5))
+        .as_uvec3()
+        .min(UVec3::splat(SIDE as u32 - 1))
+}
+fn index(c: UVec3) -> usize {
+    c.x as usize + SIDE * (c.y as usize + SIDE * c.z as usize)
+}
+
+struct Moon {
+    seed: u32,
+    bins: Vec<Vec<Impact>>,
+}
+impl Moon {
+    fn new(seed: u32, count: u32) -> Self {
+        let mut bins = vec![vec![]; SIDE.pow(3)];
+        for i in 0..count {
+            let id = seed ^ i.wrapping_mul(131);
+            let y = unit(id) * 2.0 - 1.0;
+            let phi = TAU * unit(id ^ 0xc781c);
+            let r = (1.0 - y * y).sqrt();
+            let center = Vec3::new(r * phi.cos(), y, r * phi.sin());
+            let radius = 0.009 + 0.15 * unit(id ^ 0x5204).powi(12);
+            let depth = radius * (0.17 + 0.12 * unit(id ^ 0x7421));
+            let lo = cell(center - radius * 1.55);
+            let hi = cell(center + radius * 1.55);
+            for z in lo.z..=hi.z {
+                for y in lo.y..=hi.y {
+                    for x in lo.x..=hi.x {
+                        bins[index(UVec3::new(x, y, z))].push(Impact {
+                            center,
+                            radius,
+                            depth,
+                        });
+                    }
+                }
+            }
+        }
+        Self { seed, bins }
+    }
+    fn sample(&self, p: Vec3) -> Vec2 {
+        let basin = fbm(p * 2.5, self.seed, 5);
+        let rough = fbm(p * 24.0, self.seed ^ 321, 5);
+        let mut h = basin * 0.022 + rough * 0.009 * ramp(-0.55, 0.0, basin);
+        let mut albedo = 0.32 + 0.33 * ramp(-0.38, -0.13, basin) + rough * 0.18;
+        for impact in &self.bins[index(cell(p))] {
+            let d = p.distance(impact.center) / impact.radius;
+            if d < 1.55 {
+                let height = impact.profile(d);
+                h += height;
+                albedo += height / impact.depth * 0.26;
+            }
+        }
+        Vec2::new(h, albedo)
+    }
+}
+
+fn planet(p: Vec3, seed: u32, plates: &[Vec3], sea: f32) -> Vec2 {
+    let warp = Vec3::new(
+        fbm(p * 3.0, seed, 4),
+        fbm(p * 3.0, seed ^ 12, 4),
+        fbm(p * 3.0, seed ^ 57, 4),
+    );
+    let q = (p + warp * 0.12).normalize();
+    let (mut first, mut second) = (4.0, 4.0);
+    for &site in plates {
+        let d = q.distance_squared(site);
+        if d < first {
+            second = first;
+            first = d;
+        } else if d < second {
+            second = d;
+        }
+    }
+    let margin = 1.0 - ramp(0.0, 0.19, second.sqrt() - first.sqrt());
+    let land = fbm(q * 1.68, seed ^ 162, 7) + 0.15 * warp.z;
+    let mut ridge = 0.0;
+    let mut amp = 0.5;
+    let mut freq = 9.0;
+    for layer in 0..5 {
+        let v = 1.0 - noise((p + warp * 0.04) * freq, seed ^ layer).abs();
+        ridge += amp * v.powi(4);
+        freq *= 2.1;
+        amp *= 0.53;
+    }
+    let h = land * 0.029 - sea + 0.056 * margin * ridge.powi(2) * ramp(-0.03, 0.24, land);
+    let moisture = 0.5 + 0.68 * fbm(p * 3.1, seed ^ 9047, 6);
+    Vec2::new(h, moisture)
+}
+
+impl World {
+    /// Generate a closed unit-radius mesh. UV0 stores signed elevation and
+    /// moisture (planet) or albedo (moon). Ocean depth survives sea clipping.
+    pub fn mesh(&self, body: Body, subdivisions: u16) -> Mesh {
+        let grid = IcoSphere::new(subdivisions as usize, |_| ());
+        let points = grid.raw_points();
+        let plates = sites(self.seed, 24);
+        let moon = (body == Body::Moon).then(|| Moon::new(self.seed ^ 0x5899, self.impacts));
+        let mut data = vec![[0.0; 2]; points.len()];
+        let workers = std::thread::available_parallelism()
+            .map_or(1, usize::from)
+            .min(12);
+        let size = points.len().div_ceil(workers).max(1024);
+        std::thread::scope(|scope| {
+            for (samples, dirs) in data.chunks_mut(size).zip(points.chunks(size)) {
+                let moon = &moon;
+                let plates = &plates;
+                scope.spawn(move || {
+                    for (out, &dir) in samples.iter_mut().zip(dirs) {
+                        let p = Vec3::from(dir);
+                        *out = match moon {
+                            Some(m) => m.sample(p),
+                            None => planet(p, self.seed, plates, self.sea_level),
+                        }
+                        .to_array();
+                    }
+                });
+            }
+        });
+        let positions: Vec<[f32; 3]> = points
+            .iter()
+            .zip(&data)
+            .map(|(&p, &[h, _])| {
+                let height = if body == Body::Planet { h.max(0.0) } else { h };
+                (p * (1.0 + height)).into()
+            })
+            .collect();
+        let mut indices = Vec::with_capacity(grid.indices_per_main_triangle() * 20);
+        for i in 0..20 {
+            grid.get_indices(i, &mut indices);
+        }
+        let mut mesh = Mesh::new(
+            PrimitiveTopology::TriangleList,
+            RenderAssetUsages::default(),
+        )
+        .with_inserted_indices(Indices::U32(indices))
+        .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, positions)
+        .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, data);
+        mesh.compute_area_weighted_normals();
+        mesh
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bevy::mesh::VertexAttributeValues;
+    #[test]
+    fn crater_has_floor_rim_and_finite_extent() {
+        let c = Impact {
+            center: Vec3::X,
+            radius: 0.04,
+            depth: 0.01,
+        };
+        assert!(c.profile(0.0) < 0.0 && c.profile(1.08) > 0.0);
+        assert_eq!(c.profile(1.55), 0.0);
+        assert_eq!(c.profile(0.0), c.profile(0.2));
+    }
+    #[test]
+    fn repeatable_closed_spheres_with_outward_normals() {
+        for body in [Body::Planet, Body::Moon] {
+            let world = World::default();
+            let a = world.mesh(body, 17);
+            let b = world.mesh(body, 17);
+            let c = World {
+                seed: u32::MAX,
+                ..world
+            }
+            .mesh(body, 17);
+            let pos = |m: &Mesh| {
+                m.attribute(Mesh::ATTRIBUTE_POSITION)
+                    .unwrap()
+                    .as_float3()
+                    .unwrap()
+                    .to_vec()
+            };
+            let points = pos(&a);
+            assert_eq!(points, pos(&b));
+            assert_ne!(points, pos(&c));
+            assert_eq!(points.len(), 10 * 18 * 18 + 2);
+            let mut edges = std::collections::HashMap::new();
+            for tri in a
+                .indices()
+                .unwrap()
+                .iter()
+                .collect::<Vec<_>>()
+                .chunks_exact(3)
+            {
+                for i in 0..3 {
+                    let (s, t) = (tri[i], tri[(i + 1) % 3]);
+                    *edges.entry((s.min(t), s.max(t))).or_insert(0) += 1;
+                }
+            }
+            assert!(edges.values().all(|&n| n == 2));
+            let normals = a
+                .attribute(Mesh::ATTRIBUTE_NORMAL)
+                .unwrap()
+                .as_float3()
+                .unwrap();
+            for (&p, &n) in points.iter().zip(normals) {
+                assert!(Vec3::from(p).dot(n.into()) > 0.0);
+            }
+        }
+    }
+    #[test]
+    fn ocean_keeps_depth_while_surface_is_flat() {
+        let mesh = World::default().mesh(Body::Planet, 24);
+        let Some(VertexAttributeValues::Float32x2(data)) = mesh.attribute(Mesh::ATTRIBUTE_UV_0)
+        else {
+            panic!()
+        };
+        let p = mesh
+            .attribute(Mesh::ATTRIBUTE_POSITION)
+            .unwrap()
+            .as_float3()
+            .unwrap();
+        assert!(data.iter().any(|uv| uv[0] > 0.005));
+        assert!(data.iter().any(|uv| uv[0] < -0.005));
+        for (uv, &point) in data.iter().zip(p) {
+            assert!((Vec3::from(point).length() - 1.0 - uv[0].max(0.0)).abs() < 0.00001);
+        }
+    }
+}

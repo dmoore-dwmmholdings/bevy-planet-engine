@@ -34,12 +34,13 @@ impl Default for SkySettings {
 struct Materials {
     detail: Handle<Image>,
     volume: Handle<Image>,
+    empty: Handle<bevy::render::storage::ShaderBuffer>,
     sphere: Handle<Mesh>,
     shell: Handle<Mesh>,
 }
 
 #[derive(Component)]
-struct Parts(Vec<Entity>, CelestialBody);
+pub(crate) struct Parts(Vec<Entity>, CelestialBody);
 
 impl Plugin for PlanetPlugin {
     fn build(&self, app: &mut App) {
@@ -47,6 +48,7 @@ impl Plugin for PlanetPlugin {
         app.add_plugins((
             MaterialPlugin::<Surface>::default(),
             crate::TerrainLodPlugin,
+            crate::RiverPlugin,
         ))
         .init_resource::<SkySettings>()
         .add_systems(PreStartup, prepare)
@@ -57,10 +59,12 @@ impl Plugin for PlanetPlugin {
 fn prepare(
     mut commands: Commands,
     mut images: ResMut<Assets<Image>>,
+    mut buffers: ResMut<Assets<bevy::render::storage::ShaderBuffer>>,
     mut meshes: ResMut<Assets<Mesh>>,
 ) {
     commands.insert_resource(Materials {
         detail: images.add(rock_map()),
+        empty: buffers.add(bevy::render::storage::ShaderBuffer::from(vec![Vec4::ZERO])),
         volume: images.add(crate::material::cloud_map()),
         sphere: meshes.add(Sphere::new(1.0).mesh().ico(52).unwrap()),
         shell: meshes.add(atmosphere_mesh()),
@@ -89,6 +93,8 @@ fn surface(shared: &Materials, layer: f32) -> Surface {
         detail: shared.detail.clone(),
         volume: shared.volume.clone(),
         forecast: default(),
+        rivers: shared.empty.clone(),
+        planet: None,
         ocean: default(),
         inverse_rotation: Vec4::W,
         climate: crate::Profile::default().into(),
@@ -141,7 +147,10 @@ fn build_visuals(
             ));
             match body.kind {
                 BodyKind::Planet(world) if layer == 0.0 => {
-                    visual.insert(crate::TerrainLod::new(mesh, world, Body::Planet));
+                    visual.insert((
+                        crate::TerrainLod::new(mesh, world, Body::Planet),
+                        crate::Rivers::new(world),
+                    ));
                 }
                 BodyKind::Moon(world) => {
                     visual.insert(crate::TerrainLod::new(mesh, world, Body::Moon));
@@ -173,7 +182,7 @@ fn build_visuals(
     }
 }
 
-fn illuminate(
+pub(crate) fn illuminate(
     time: Res<Time>,
     mut settings: ResMut<SkySettings>,
     bodies: Query<(&CelestialBody, &GlobalTransform, &Parts)>,
@@ -225,6 +234,9 @@ fn illuminate(
                 continue;
             };
             s.ocean = ocean;
+            if let BodyKind::Planet(world) = body.kind {
+                s.planet = Some(world);
+            }
             s.center_radius = center.extend(body.radius * scale.x.abs());
             s.sun_layer = (inverse * sun.normalize_or_zero()).extend(s.sun_layer.w);
             s.inverse_rotation = Vec4::from_array(inverse.to_array());

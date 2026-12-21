@@ -57,6 +57,9 @@ pub struct Surface {
     pub forecast: crate::WeatherFrame,
     #[uniform(10)]
     pub ocean: crate::Ocean,
+    #[storage(11, read_only)]
+    pub rivers: Handle<bevy::render::storage::ShaderBuffer>,
+    pub planet: Option<crate::World>,
     pub blend: bool,
 }
 impl Material for Surface {

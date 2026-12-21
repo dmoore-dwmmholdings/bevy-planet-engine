@@ -370,6 +370,53 @@ fn atmosphere(end: vec3f, eye: vec3f, distance_to_eye: f32, jitter: f32) -> Tran
     return result;
 }
 
+// Packet zero stores grid resolution. Each bin contains a contiguous range
+// of (head + width, outlet + cumulative length, flow) triples.
+@group(constants::MATERIAL_BIND_GROUP) @binding(11) var<storage,read> channels:array<vec4f>;
+
+fn stream(p:vec3f,range:f32,light:f32,land_color:vec3f)->vec3f {
+    if channels[0].x==0.0 || sea.scale.z<=0.0 || range>1.5 {return land_color;}
+    let side=u32(channels[0].x);
+    let cell=min(vec3u((p+1.0)*(0.5*f32(side))),vec3u(side-1u));
+    let bin=channels[1u+cell.x+side*(cell.y+side*cell.z)];
+    if bin.x==bin.y {return land_color;}
+    let curve=vec3f(noise(p*275.0),noise(p*236.0+2.0),noise(p*200.0+7.0))-0.5;
+    let q=normalize(p+curve*0.0015);
+    let bank=0.79+0.34*noise(p*650.0)+0.12*noise(p*2850.0);
+    let pixel=max(0.000005,range*0.00087);
+    var best=0.005;
+    var half_width=0.0;
+    var downstream=0.0;
+    var velocity=0.0;
+    var tangent=vec3f(0.0);
+    for(var i=u32(bin.x);i<u32(bin.y);i+=3u){
+        let a=channels[i];
+        let b=channels[i+1u];
+        let edge=b.xyz-a.xyz;
+        let t=clamp(dot(q-a.xyz,edge)/dot(edge,edge),0.0,1.0);
+        let d=distance(q,normalize(a.xyz+edge*t))-a.w*bank;
+        if d<best {
+            best=d;
+            half_width=a.w;
+            downstream=(b.w-t*length(edge))*sea.scale.x;
+            velocity=channels[i+2u].x;
+            tangent=normalize(edge);
+        }
+    }
+    if best>pixel+0.00014 || half_width<=0.000001 {return land_color;}
+    let phase=downstream+weather.x*velocity;
+    let side_m=dot(q,cross(p,tangent))*sea.scale.x;
+    let wake=noise((q*sea.scale.x-tangent*weather.x*velocity)*0.17);
+    let ripple=sin(phase*0.39+4.3*wake+side_m*0.23);
+    let foam=smoothstep(0.5,1.0,ripple)*smoothstep(0.47,0.85,wake)*min(1.0,velocity*0.39);
+    let wet=mix(land_color,land_color*0.44,0.72*(1.0-smoothstep(0.0,pixel+0.00009,best)));
+    let water=mix(env.colors[1].rgb,env.colors[0].rgb,0.54)+env.sky.rgb*0.11;
+    let detail_fade=1.0-smoothstep(0.013,0.09,range);
+    let glimmer=water*(1.0+detail_fade*(0.23*ripple+0.50*(wake-0.5)))+vec3f(foam*detail_fade);
+    let mask=(1.0-smoothstep(-pixel,pixel,best))*min(1.0,half_width/pixel);
+    return mix(land_color,mix(wet,glimmer*(0.05+light),mask),1.0-smoothstep(0.52,1.5,range));
+}
+
 fn planet(p: vec3f, n: vec3f, eye: vec3f, data: vec2f, range: f32) -> vec3f {
     let sun = sun_layer.xyz;
     let q = p*(1.0+max(0.0,data.x));
@@ -447,6 +494,9 @@ fn planet(p: vec3f, n: vec3f, eye: vec3f, data: vec2f, range: f32) -> vec3f {
         let grazing=pow(1.0-clamp(dot(eye,normal),0.0,1.0),4.0);
         let reflected=env.sky.rgb*env.sky.w*(0.03+0.34*grazing);
         color+=zoom*(1.0-land)*(1.0-polar)*day*(vec3f(0.75,0.85,0.94)*foam*light+reflected);
+    }
+    if land>0.0 && env.style.x!=3.0 {
+        color=mix(color,stream(p,range,light,color),land*(1.0-polar));
     }
     color*=mix(vec3f(1.0),sun_transmission(q),day);
     if weather.y*forecast.state.w>0.0 && nl>0.0 && length(q)<1.041 {

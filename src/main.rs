@@ -11,6 +11,7 @@ use bevy_planet_engine::material::{Surface, atmosphere_mesh, rock_map};
 use bevy_planet_engine::{
     Body, LodSettings, Preset, SurfaceSampler, TerrainLod, TerrainLodPlugin, World,
 };
+use bevy_planet_engine::{RiverPlugin, Rivers};
 
 const MOON: Vec3 = Vec3::new(1.86, 0.46, -0.47);
 const RADIUS: f32 = 0.355;
@@ -32,6 +33,7 @@ struct Viewer {
     tilt: f32,
     zoom: f32,
     levels: u8,
+    river: bool,
     sun: f32,
     time: f32,
     clouds: bool,
@@ -50,6 +52,7 @@ impl Default for Viewer {
             tilt: 0.0,
             zoom: 1.0,
             levels: 8,
+            river: false,
             sun: -0.95,
             time: 0.0,
             clouds: true,
@@ -162,6 +165,7 @@ impl Viewer {
                         .filter(|n| *n <= 10000)
                         .expect("expected 0 to 10000 impacts")
                 }
+                "--river" => v.river = true,
                 "--moon" => v.focus = Focus::Moon,
                 "--planet" => v.focus = Focus::Planet,
                 "--altitude" => {
@@ -291,22 +295,27 @@ fn main() -> AppExit {
     );
     // The material plugin starts loading its shader as soon as it is added.
     bevy::asset::embedded_asset!(&mut app, "surface.wesl");
-    app.add_plugins((MaterialPlugin::<Surface>::default(), TerrainLodPlugin))
-        .add_systems(Startup, (setup, editor::setup))
-        .add_systems(
-            Update,
-            (
-                controls,
-                editor::update::<Viewer>,
-                regenerate,
-                animate,
-                orbit_camera,
-                update_hud,
-                capture,
-            )
-                .chain(),
+    app.add_plugins((
+        MaterialPlugin::<Surface>::default(),
+        TerrainLodPlugin,
+        RiverPlugin,
+    ))
+    .add_systems(Startup, (setup, editor::setup))
+    .add_systems(
+        Update,
+        (
+            controls,
+            editor::update::<Viewer>,
+            regenerate,
+            animate,
+            river_camera,
+            orbit_camera,
+            update_hud,
+            capture,
         )
-        .run()
+            .chain(),
+    )
+    .run()
 }
 
 fn setup(
@@ -314,6 +323,7 @@ fn setup(
     mut meshes: ResMut<Assets<Mesh>>,
     mut surfaces: ResMut<Assets<Surface>>,
     mut images: ResMut<Assets<Image>>,
+    mut buffers: ResMut<Assets<bevy::render::storage::ShaderBuffer>>,
     v: Res<Viewer>,
 ) {
     commands.spawn((
@@ -331,6 +341,7 @@ fn setup(
         },
     ));
     let detail = images.add(rock_map());
+    let empty = buffers.add(bevy::render::storage::ShaderBuffer::from(vec![Vec4::ZERO]));
     let volume = images.add(bevy_planet_engine::material::cloud_map());
     commands.insert_resource(Generation {
         displayed: v.world,
@@ -356,6 +367,8 @@ fn setup(
             volume: volume.clone(),
             forecast: v.world.weather(v.time),
             ocean: v.ocean(),
+            rivers: empty.clone(),
+            planet: Some(v.world),
             inverse_rotation: Vec4::W,
             climate: v.world.profile.into(),
             blend: layer == Layer::Air,
@@ -367,6 +380,9 @@ fn setup(
             MeshMaterial3d(material),
             Transform::from_translation(center).with_scale(Vec3::splat(radius)),
         ));
+        if layer == Layer::Planet {
+            entity.insert(Rivers::new(v.world));
+        }
         if matches!(layer, Layer::Planet | Layer::Moon) {
             entity.insert(TerrainLod::new(
                 base,
@@ -497,6 +513,9 @@ fn regenerate(
                     _ => continue,
                 };
                 handle.0 = base.clone();
+                if body == Body::Planet {
+                    commands.entity(entity).insert(Rivers::new(world));
+                }
                 commands
                     .entity(entity)
                     .insert(TerrainLod::new(base.clone(), world, body));
@@ -518,6 +537,45 @@ fn regenerate(
             (world, planet, moon)
         }));
     }
+}
+
+fn river_camera(
+    mut v: ResMut<Viewer>,
+    keys: Res<ButtonInput<KeyCode>>,
+    rivers: Query<&Rivers>,
+    generation: Res<Generation>,
+) {
+    if keys.just_pressed(KeyCode::KeyR) {
+        v.river = true;
+    }
+    if !v.river || generation.task.is_some() {
+        return;
+    }
+    let Some(net) = rivers.iter().find_map(Rivers::network) else {
+        return;
+    };
+    v.river = false;
+    let light = v.sun_dir();
+    let Some(reach) = net
+        .reaches()
+        .iter()
+        .filter(|r| r.start.dot(light) > 0.55 && r.head > 0.0007)
+        .max_by(|a, b| a.discharge_m3_s.total_cmp(&b.discharge_m3_s))
+    else {
+        return;
+    };
+    let point = (reach.start + reach.end).normalize();
+    v.focus = Focus::Planet;
+    v.yaw = point.x.atan2(point.z);
+    v.pitch = -point.y.asin();
+    v.tilt = 0.;
+    v.zoom = 0.023 / 2.22;
+    println!(
+        "River at {:.3} degrees yaw, {:.3} degrees pitch, {:.2} m3/s",
+        v.yaw.to_degrees(),
+        v.pitch.to_degrees(),
+        reach.discharge_m3_s
+    );
 }
 
 fn orbit_camera(
@@ -567,6 +625,7 @@ fn animate(
     let sea = v.ocean();
     for (_, s) in surfaces.iter_mut() {
         s.ocean = sea;
+        s.planet = Some(v.world);
         if s.sun_layer.w == 1. {
             s.center_radius = v.moon().extend(RADIUS);
         }
@@ -622,9 +681,10 @@ fn capture(
     v: Res<Viewer>,
     mut frames: Local<u32>,
     lod: Query<&TerrainLod>,
+    rivers: Query<&Rivers>,
 ) {
     if let Some(path) = &v.capture {
-        if lod.iter().any(TerrainLod::pending) {
+        if lod.iter().any(TerrainLod::pending) || rivers.iter().any(Rivers::pending) {
             *frames = 0;
             return;
         }

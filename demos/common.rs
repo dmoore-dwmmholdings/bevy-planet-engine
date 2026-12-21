@@ -88,11 +88,12 @@ fn capture(
     playback: Res<Playback>,
     mut frame: Local<u32>,
     lod: Query<&bevy_planet_engine::TerrainLod>,
+    rivers: Query<&bevy_planet_engine::Rivers>,
 ) {
     let Some(path) = &playback.capture else {
         return;
     };
-    if lod.iter().any(|l| l.pending()) {
+    if lod.iter().any(|l| l.pending()) || rivers.iter().any(|r| r.pending()) {
         *frame = 0;
         return;
     }

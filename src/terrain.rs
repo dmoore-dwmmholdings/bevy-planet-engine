@@ -1,4 +1,7 @@
-use crate::noise::{fbm, noise, unit};
+use crate::{
+    Profile, Terrain,
+    noise::{fbm, noise, unit},
+};
 use bevy::{
     asset::RenderAssetUsages,
     mesh::{Indices, PrimitiveTopology},
@@ -16,6 +19,7 @@ pub enum Body {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct World {
     pub seed: u32,
+    pub profile: Profile,
     /// Sea level as a fraction of planet radius.
     pub sea_level: f32,
     pub impacts: u32,
@@ -25,6 +29,7 @@ impl Default for World {
     fn default() -> Self {
         Self {
             seed: 42,
+            profile: Profile::default(),
             sea_level: 0.002,
             impacts: 1600,
         }
@@ -134,7 +139,10 @@ impl Moon {
     }
 }
 
-fn planet(p: Vec3, seed: u32, plates: &[Vec3], sea: f32) -> Vec2 {
+fn planet(p: Vec3, world: &World, plates: &[Vec3]) -> Vec2 {
+    let seed = world.seed;
+    let profile = world.profile;
+    let scale = profile.frequency.clamp(0.35, 3.5);
     let warp = Vec3::new(
         fbm(p * 3.0, seed, 4),
         fbm(p * 3.0, seed ^ 12, 4),
@@ -152,7 +160,7 @@ fn planet(p: Vec3, seed: u32, plates: &[Vec3], sea: f32) -> Vec2 {
         }
     }
     let margin = 1.0 - ramp(0.0, 0.19, second.sqrt() - first.sqrt());
-    let land = fbm(q * 1.68, seed ^ 162, 7) + 0.15 * warp.z;
+    let land = fbm(q * (1.68 * scale), seed ^ 162, 7) + 0.15 * warp.z;
     let mut ridge = 0.0;
     let mut amp = 0.5;
     let mut freq = 9.0;
@@ -162,7 +170,29 @@ fn planet(p: Vec3, seed: u32, plates: &[Vec3], sea: f32) -> Vec2 {
         freq *= 2.1;
         amp *= 0.53;
     }
-    let h = land * 0.029 - sea + 0.056 * margin * ridge.powi(2) * ramp(-0.03, 0.24, land);
+    let peaks = 0.056 * margin * ridge.powi(2) * ramp(-0.03, 0.24, land);
+    let base = match profile.terrain {
+        Terrain::Continents => land * 0.029 + peaks,
+        Terrain::Dunes => {
+            let wind = (p.x * 0.81 + p.z * 0.33 + p.y * 0.44 + warp.x * 0.12) * scale;
+            let dunes = (0.5 + 0.5 * (wind * 145.0).sin()).powi(3);
+            land * 0.018 + 0.003 * dunes + 0.010 * ramp(0.12, 0.19, land) + 0.26 * peaks
+        }
+        Terrain::Glaciers => {
+            let fracture = 1.0 - ramp(0.0, 0.075, noise(q * 13.0, seed ^ 781).abs());
+            land * 0.013 + 0.006 * ramp(-0.14, 0.03, land) + peaks * 0.55 - 0.004 * fracture
+        }
+        Terrain::Calderas => {
+            let d = first.sqrt();
+            let cones = (1.0 - d / 0.24).max(0.0).powi(2) - 0.85 * (1.0 - ramp(0.0, 0.055, d));
+            land * 0.019 + 0.064 * cones + 0.31 * peaks - 0.010 * margin.powi(4)
+        }
+        Terrain::Spires => {
+            land * 0.024 + 0.034 * ridge.powi(4) * ramp(-0.2, 0.18, land) + 0.6 * peaks
+        }
+        Terrain::Islands => land * 0.022 + 0.005 * fbm(q * 14.0, seed ^ 193, 4) + 0.39 * peaks,
+    };
+    let h = (base * profile.relief.clamp(0.1, 2.0) - world.sea_level).clamp(-0.07, 0.066);
     let moisture = 0.5 + 0.68 * fbm(p * 3.1, seed ^ 9047, 6);
     Vec2::new(h, moisture)
 }
@@ -177,7 +207,7 @@ impl SurfaceSampler {
     fn sample(&self, p: Vec3) -> Vec2 {
         match &self.moon {
             Some(m) => m.sample(p),
-            None => planet(p, self.world.seed, &self.plates, self.world.sea_level),
+            None => planet(p, &self.world, &self.plates),
         }
     }
 

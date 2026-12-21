@@ -1,5 +1,7 @@
 //! Deterministic spherical terrain for Bevy.
 mod noise;
+mod profile;
+pub use profile::{Preset, Profile, Terrain};
 mod terrain;
 
 pub use terrain::{Body, SurfaceSampler, World};

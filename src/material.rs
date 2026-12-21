@@ -1,11 +1,39 @@
-use crate::detail_tile;
+use crate::{Profile, detail_tile};
 use bevy::{
     asset::RenderAssetUsages,
     image::{ImageAddressMode, ImageSampler, ImageSamplerDescriptor},
     prelude::*,
-    render::render_resource::{AsBindGroup, Extent3d, TextureDimension, TextureFormat},
+    render::render_resource::{AsBindGroup, Extent3d, ShaderType, TextureDimension, TextureFormat},
     shader::ShaderRef,
 };
+
+#[derive(ShaderType, Clone, Debug)]
+pub struct Climate {
+    sky: Vec4,
+    climate: Vec4,
+    style: Vec4,
+    colors: [Vec4; 8],
+}
+
+impl From<Profile> for Climate {
+    fn from(p: Profile) -> Self {
+        let rgb = |c: u32| {
+            let linear = LinearRgba::from(Color::srgb_u8((c >> 16) as u8, (c >> 8) as u8, c as u8));
+            Vec3::new(linear.red, linear.green, linear.blue)
+        };
+        Self {
+            sky: rgb(p.sky).extend(p.density.clamp(0., 3.)),
+            climate: Vec4::new(
+                p.temperature,
+                p.moisture,
+                p.clouds.clamp(0., 2.),
+                p.roughness.clamp(0., 2.),
+            ),
+            style: Vec4::new(p.palette as u8 as f32, p.terrain as u8 as f32, 0., 0.),
+            colors: p.palette.colors().map(|c| rgb(c).extend(1.)),
+        }
+    }
+}
 
 #[derive(Asset, TypePath, AsBindGroup, Clone, Debug)]
 pub struct Surface {
@@ -20,6 +48,8 @@ pub struct Surface {
     pub detail: Handle<Image>,
     #[uniform(5)]
     pub inverse_rotation: Vec4,
+    #[uniform(6)]
+    pub climate: Climate,
     pub blend: bool,
 }
 impl Material for Surface {

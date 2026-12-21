@@ -6,6 +6,13 @@ import bevy_pbr::render::{forward_io::VertexOutput, mesh_view_bindings::view};
 @group(constants::MATERIAL_BIND_GROUP) @binding(3) var rock: texture_2d<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(4) var rock_sampler: sampler;
 @group(constants::MATERIAL_BIND_GROUP) @binding(5) var<uniform> inverse_rotation: vec4f;
+struct Climate {
+    sky: vec4f,
+    climate: vec4f,
+    style: vec4f,
+    colors: array<vec4f,8>,
+}
+@group(constants::MATERIAL_BIND_GROUP) @binding(6) var<uniform> env: Climate;
 
 fn local_dir(v: vec3f) -> vec3f {
     let q = inverse_rotation;
@@ -72,12 +79,13 @@ fn detail(p: vec3f, n: vec3f) -> vec4f {
 }
 
 fn clouds(p: vec3f) -> f32 {
+    if weather.y * env.climate.z < 0.001 {return 0.0;}
     let angle = weather.x*0.015 + 0.46*p.y + 0.065*sin(9.0*p.y);
     let q = vec3f(p.x*cos(angle)-p.z*sin(angle),p.y,p.x*sin(angle)+p.z*cos(angle));
     let pos = q*6.0 + weather.z;
     let warp = vec3f(fractal(pos),fractal(pos+47.0),fractal(pos-14.0));
     let cover = fractal(pos*1.8+warp*4.2);
-    return weather.y*smoothstep(0.51,0.75,cover)*smoothstep(0.31,0.59,warp.x);
+    return saturate(weather.y*env.climate.z*smoothstep(0.51,0.75,cover)*smoothstep(0.31,0.59,warp.x));
 }
 
 fn close_detail(p: vec3f, n: vec3f, range: f32) -> vec4f {
@@ -104,14 +112,17 @@ fn moon(p: vec3f, n: vec3f, eye: vec3f, albedo: f32, range: f32) -> vec3f {
 
 fn planet(p: vec3f, n: vec3f, eye: vec3f, data: vec2f, range: f32) -> vec3f {
     let sun = sun_layer.xyz;
-    let fine = detail(p*1.1,n)+0.45*detail(p*4.8,n)+close_detail(p,n,range);
+    let fine = detail(p*1.1,n)+0.45*detail(p*4.8,n)+env.climate.w*close_detail(p,n,range);
     let slope = 1.0-clamp(dot(n,p),0.0,1.0);
     let elevation = data.x + fine.w*0.00085;
-    let wet = data.y + fine.w*0.22;
-    let latitude = abs(p.y) + fine.w*0.06;
+    let region = fractal(p*18.0 + weather.z)-0.5;
+    let wet = data.y + fine.w*0.14 + region*0.38 + env.climate.y;
+    let latitude = abs(p.y) + fine.w*0.035;
+    let heat = 0.86-latitude*latitude+env.climate.x+region*0.24;
     let land = smoothstep(-0.00012,0.00012,elevation);
-    let polar = smoothstep(0.84,0.94,latitude+0.055*data.y);
-    let snow = smoothstep(0.013,0.021,elevation+0.018*latitude*latitude-0.02*slope);
+    let polar = 1.0-smoothstep(-0.05,0.08,heat);
+    let cold = heat-elevation*42.0+0.46*slope;
+    let snow = 1.0-smoothstep(-0.08,0.19,cold);
     let flow = vec3f(weather.x*0.008,0.0,0.0);
     let wave = detail(p*1.9+flow,p).xyz+detail(p*2.9-flow,p).xyz+close_detail(p+0.013*flow,p,range).xyz;
     let normal = normalize(mix(p+0.048*wave,n+0.29*fine.xyz,land));
@@ -120,29 +131,42 @@ fn planet(p: vec3f, n: vec3f, eye: vec3f, data: vec2f, range: f32) -> vec3f {
     let light = max(0.0,dot(normal,sun))*day;
     let facing = max(dot(eye,p),0.0);
 
-    let arid = vec3f(0.58,0.35,0.155);
-    let grass = vec3f(0.16,0.225,0.068);
-    let forest = vec3f(0.028,0.106,0.051);
+    let arid = env.colors[3].rgb;
+    let grass = env.colors[4].rgb;
+    let forest = env.colors[5].rgb;
     let moisture = wet-0.24*exp(-80.0*(latitude-0.37)*(latitude-0.37));
     var soil = mix(arid,grass,smoothstep(0.04,0.4,moisture));
-    soil = mix(soil,forest,smoothstep(0.31,0.64,moisture));
-    soil = mix(soil,vec3f(0.52,0.41,0.26),1.0-smoothstep(0.0,0.0008,elevation));
-    soil = mix(soil,vec3f(0.195,0.168,0.153),smoothstep(0.004,0.014,elevation+slope*0.045));
-    soil = mix(soil,vec3f(0.91,0.95,1.0),snow);
+    let canopy = smoothstep(0.36,0.68,moisture)*smoothstep(0.14,0.35,cold);
+    soil = mix(soil,forest,canopy);
+    let tundra = 1.0-smoothstep(0.14,0.36,cold);
+    soil = mix(soil,mix(arid,env.colors[7].rgb,0.23),tundra*0.75);
+    soil = mix(soil,env.colors[2].rgb,1.0-smoothstep(0.0,0.00085,elevation));
+    let cliff = smoothstep(0.006,0.016,elevation+slope*0.045);
+    soil = mix(soil,env.colors[6].rgb,cliff);
+    soil = mix(soil,env.colors[7].rgb,snow);
     soil *= max(0.2,1.0+fine.w*0.52);
 
     let shelf = exp(min(0.0,elevation)*690.0);
-    let ocean = mix(vec3f(0.003,0.027,0.082),vec3f(0.017,0.32,0.31),shelf);
+    let ocean = mix(env.colors[0].rgb,env.colors[1].rgb,shelf);
     let glint = max(dot(reflect(-sun,normal),eye),0.0);
     let fresnel = pow(1.0-facing,4.0);
     let reflection = (0.23*pow(glint,36.0)+2.7*pow(glint,360.0))*(1.0-land)*day;
-    let base = mix(mix(ocean,soil,land),vec3f(0.79,0.88,0.95),polar);
+    let base = mix(mix(ocean,soil,land),env.colors[7].rgb,polar);
     let shade = clouds(normalize(p+0.013*sun));
     let cover = clouds(normalize(p+0.012*eye))*smoothstep(0.02,0.11,range);
     var color = base*(vec3f(0.008,0.014,0.028)+1.44*light)+vec3f(1.0,0.91,0.76)*reflection;
     color *= 1.0-0.58*shade;
-    color = mix(color,vec3f(1.29,1.31,1.35)*(0.012+max(0.0,nl)),cover);
-    let haze = vec3f(0.075,0.28,0.68)*(0.035+0.68*fresnel+0.16*pow(1.0-facing,2.0));
+    // Molten channels and bioluminescent forest margins remain visible at night.
+    if env.style.x==3.0 {
+        let crust = smoothstep(-0.22,0.21,region+fine.w*0.32);
+        color += vec3f(2.1,0.26,0.018)*(1.0-land)*(0.22+1.2*crust+shelf);
+    }
+    if env.style.x==4.0 {
+        color += vec3f(0.22,0.93,0.82)*smoothstep(0.18,0.44,region+fine.w*0.17)*canopy*land*(1.0-day*0.88);
+    }
+    let air = env.sky.rgb;
+    color = mix(color,(vec3f(1.18)+air*0.22)*(0.012+max(0.0,nl)),cover);
+    let haze = air*env.sky.w*(0.023+0.48*fresnel+0.11*pow(1.0-facing,2.0));
     return color+haze*smoothstep(-0.2,0.52,nl);
 }
 
@@ -225,8 +249,8 @@ fn fragment(in: VertexOutput) -> @location(0) vec4f {
         }
         let midpoint = normalize(offset+0.5*length_in_air*eye);
         let day = smoothstep(-0.25,0.46,dot(midpoint,sun_layer.xyz));
-        let light = mix(vec3f(0.49,0.16,0.06),vec3f(0.11,0.46,1.12),day);
-        return vec4f(light,day*(1.0-exp(-4.3*density)));
+        let light = mix(vec3f(0.49,0.16,0.06),env.sky.rgb*1.14,day);
+        return vec4f(light,day*(1.0-exp(-4.3*density*env.sky.w)));
     }
     let range = length(view.world_position-pos)/center_radius.w;
     if layer>0.5 {return vec4f(moon(p,n,eye,in.uv.y,range),1.0);}

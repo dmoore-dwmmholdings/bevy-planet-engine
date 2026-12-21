@@ -1,0 +1,144 @@
+//! Art direction and climate are independent of terrain sampling.
+use super::World;
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum Terrain {
+    #[default]
+    Continents,
+    Dunes,
+    Glaciers,
+    Calderas,
+    Spires,
+    Islands,
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum Preset {
+    #[default]
+    Temperate,
+    Desert,
+    Frozen,
+    Volcanic,
+    Fungal,
+    Lagoon,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Profile {
+    pub terrain: Terrain,
+    /// Palette choice, independent of the landform generator.
+    pub palette: Preset,
+    pub relief: f32,
+    pub frequency: f32,
+    /// Offsets in normalized climate space.
+    pub temperature: f32,
+    pub moisture: f32,
+    /// Packed sRGB, e.g. 0x51cfff.
+    pub sky: u32,
+    pub density: f32,
+    pub clouds: f32,
+    /// Strength of small-scale displacement and material texture.
+    pub roughness: f32,
+}
+impl Default for Profile {
+    fn default() -> Self {
+        Self {
+            terrain: Terrain::Continents,
+            palette: Preset::Temperate,
+            relief: 1.0,
+            frequency: 1.0,
+            temperature: 0.0,
+            moisture: 0.0,
+            sky: 0x5eafff,
+            density: 1.0,
+            clouds: 1.0,
+            roughness: 1.0,
+        }
+    }
+}
+
+impl Preset {
+    pub const ALL: [Self; 6] = [
+        Self::Temperate,
+        Self::Desert,
+        Self::Frozen,
+        Self::Volcanic,
+        Self::Fungal,
+        Self::Lagoon,
+    ];
+    /// Deep water, shallows, shore, dry land, grassland, forest, rock, ice.
+    pub fn colors(self) -> [u32; 8] {
+        match self {
+            Self::Temperate => [
+                0x082e54, 0x239f9a, 0xd6b985, 0xcc9557, 0x739143, 0x1c5637, 0x796c64, 0xf4faff,
+            ],
+            Self::Desert => [
+                0x242641, 0x3da696, 0xffdaa0, 0xe99555, 0xc46132, 0x703229, 0x733725, 0xffe2bd,
+            ],
+            Self::Frozen => [
+                0x061833, 0x087da0, 0xa1edff, 0x7182bc, 0x8fd4ea, 0x356080, 0x465978, 0xd2f7ff,
+            ],
+            Self::Volcanic => [
+                0x9f1603, 0xff9309, 0xf65c13, 0x683127, 0x3c3032, 0x1e1429, 0x393643, 0x8c807a,
+            ],
+            Self::Fungal => [
+                0x110c43, 0x20edce, 0xf6a3db, 0xfc6674, 0xac3de1, 0x41127d, 0x472751, 0xffcdfa,
+            ],
+            Self::Lagoon => [
+                0x081662, 0x00dec0, 0xfdda98, 0xebbd63, 0x99d138, 0x096d4c, 0x435363, 0xb8faff,
+            ],
+        }
+    }
+    pub fn world(self, seed: u32) -> World {
+        use Terrain::*;
+        let (terrain, sea, frequency, relief, temperature, moisture, sky, density, clouds) =
+            match self {
+                Self::Temperate => (Continents, 0.002, 1.0, 1.0, 0.0, 0.0, 0x5eafff, 1.0, 1.0),
+                Self::Desert => (Dunes, -0.012, 0.85, 0.88, 0.42, -0.42, 0xff9a48, 0.86, 0.15),
+                Self::Frozen => (
+                    Glaciers, -0.003, 1.3, 0.76, -0.39, 0.14, 0x91f6ff, 0.86, 0.26,
+                ),
+                Self::Volcanic => (
+                    Calderas, -0.006, 1.2, 1.12, 0.6, -0.15, 0xff512c, 1.24, 0.28,
+                ),
+                Self::Fungal => (Spires, -0.002, 1.14, 1.18, 0.14, 0.12, 0xe457ff, 1.48, 0.42),
+                Self::Lagoon => (Islands, 0.005, 2.0, 0.78, 0.27, 0.24, 0x39ffd3, 1.08, 0.66),
+            };
+        World {
+            seed,
+            sea_level: sea,
+            profile: Profile {
+                terrain,
+                palette: self,
+                frequency,
+                relief,
+                temperature,
+                moisture,
+                sky,
+                density,
+                clouds,
+                roughness: 1.0,
+            },
+            ..World::default()
+        }
+    }
+}
+
+impl World {
+    /// Material-only edits can retain the current mesh and its LOD cache.
+    pub fn same_landscape(&self, other: &Self) -> bool {
+        let key = |w: &Self| {
+            (
+                w.seed,
+                w.sea_level,
+                w.profile.terrain,
+                w.profile.frequency,
+                w.profile.relief,
+                w.profile.roughness,
+            )
+        };
+        key(self) == key(other)
+    }
+}

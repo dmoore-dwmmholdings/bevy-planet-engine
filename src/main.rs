@@ -7,7 +7,7 @@ use bevy::{
     tasks::{AsyncComputeTaskPool, Task, futures::check_ready},
 };
 use bevy_planet_engine::material::{Surface, atmosphere_mesh, rock_map};
-use bevy_planet_engine::{Body, SurfaceSampler, World};
+use bevy_planet_engine::{Body, Preset, SurfaceSampler, World};
 
 const MOON: Vec3 = Vec3::new(1.86, 0.46, -0.47);
 const RADIUS: f32 = 0.355;
@@ -63,6 +63,41 @@ impl Viewer {
                     .unwrap_or_else(|| panic!("missing value for {arg}"))
             };
             match arg.as_str() {
+                "--preset" | "--palette" => {
+                    let name = value();
+                    let preset = Preset::ALL
+                        .into_iter()
+                        .find(|p| format!("{p:?}").eq_ignore_ascii_case(&name))
+                        .expect("expected temperate, desert, frozen, volcanic, fungal or lagoon");
+                    if arg == "--preset" {
+                        let template = preset.world(v.world.seed);
+                        v.world.profile = template.profile;
+                        v.world.sea_level = template.sea_level;
+                    } else {
+                        v.world.profile.palette = preset;
+                    }
+                }
+                "--sky" => {
+                    let hex = value();
+                    let rgb = hex.trim_start_matches('#');
+                    assert_eq!(rgb.len(), 6, "expected RRGGBB");
+                    v.world.profile.sky = u32::from_str_radix(rgb, 16).expect("expected RRGGBB");
+                }
+                "--density" | "--clouds" | "--temperature" | "--moisture" | "--relief"
+                | "--frequency" | "--roughness" => {
+                    let n = value().parse::<f32>().expect("expected a number");
+                    assert!(n.is_finite());
+                    let p = &mut v.world.profile;
+                    match arg.as_str() {
+                        "--density" => p.density = n.clamp(0., 3.),
+                        "--clouds" => p.clouds = n.clamp(0., 2.),
+                        "--temperature" => p.temperature = n.clamp(-1., 1.),
+                        "--moisture" => p.moisture = n.clamp(-1., 1.),
+                        "--relief" => p.relief = n.clamp(0.1, 2.),
+                        "--frequency" => p.frequency = n.clamp(0.35, 3.5),
+                        _ => p.roughness = n.clamp(0., 2.),
+                    }
+                }
                 "--seed" => v.world.seed = value().parse().expect("expected a u32 seed"),
                 "--sea" => {
                     v.world.sea_level = value()
@@ -108,6 +143,9 @@ impl Viewer {
                     v.hud = false;
                 }
                 "--help" => {
+                    println!(
+                        "Generation: --preset temperate|desert|frozen|volcanic|fungal|lagoon, then --palette NAME --sky RRGGBB --density N --clouds N --temperature N --moisture N --relief N --frequency N --roughness N"
+                    );
                     println!(
                         "bevy-planet-engine [--seed N] [--sea LEVEL] [--impacts N] [--planet|--moon] [--altitude RADII] [--yaw DEGREES] [--tilt DEGREES] [--clear] [--still] [--no-hud] [--capture FILE.png]"
                     );
@@ -241,6 +279,7 @@ fn setup(
             weather: v.weather(),
             detail: detail.clone(),
             inverse_rotation: Vec4::W,
+            climate: v.world.profile.into(),
             blend: layer == Layer::Air,
         });
         commands.spawn((
@@ -353,7 +392,7 @@ fn regenerate(
             return;
         };
         generation.task = None;
-        if v.world == world {
+        if v.world.same_landscape(&world) && v.world.impacts == world.impacts {
             let planet = meshes.add(planet);
             let moon = moon.map(|m| meshes.add(m));
             for (layer, mut handle) in &mut layers {
@@ -371,8 +410,12 @@ fn regenerate(
         }
     }
     let world = v.world;
-    if generation.displayed != world {
-        let new_moon = world.seed != generation.displayed.seed;
+    if generation.displayed.same_landscape(&world) && world.impacts == generation.displayed.impacts
+    {
+        generation.displayed = world;
+    } else {
+        let new_moon = world.seed != generation.displayed.seed
+            || world.impacts != generation.displayed.impacts;
         generation.task = Some(AsyncComputeTaskPool::get().spawn(async move {
             let planet = world.mesh(Body::Planet, SUBDIVISIONS);
             let moon = new_moon.then(|| world.mesh(Body::Moon, SUBDIVISIONS));
@@ -425,6 +468,7 @@ fn animate(
     for (_, s) in surfaces.iter_mut() {
         s.sun_layer = v.sun_dir().extend(s.sun_layer.w);
         s.weather = v.weather();
+        s.climate = v.world.profile.into();
     }
 }
 

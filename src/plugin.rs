@@ -38,7 +38,7 @@ struct Materials {
 }
 
 #[derive(Component)]
-struct Parts(Vec<Entity>);
+struct Parts(Vec<Entity>, CelestialBody);
 
 impl Plugin for PlanetPlugin {
     fn build(&self, app: &mut App) {
@@ -83,6 +83,7 @@ fn surface(shared: &Materials, layer: f32) -> Surface {
         weather: Vec4::ZERO,
         detail: shared.detail.clone(),
         inverse_rotation: Vec4::W,
+        climate: crate::Profile::default().into(),
         blend: layer == 2.0 || layer == 5.0,
     }
 }
@@ -111,6 +112,13 @@ fn build_visuals(
 ) {
     for (id, body, previous) in &bodies {
         if let Some(parts) = previous {
+            if let (BodyKind::Planet(a), BodyKind::Planet(b)) = (parts.1.kind, body.kind)
+                && a.same_landscape(&b)
+                && parts.1.radius == body.radius
+                && parts.1.subdivisions == body.subdivisions
+            {
+                continue;
+            }
             for &child in &parts.0 {
                 commands.entity(child).try_despawn();
             }
@@ -147,7 +155,7 @@ fn build_visuals(
                 add(5.0, shared.sphere.clone(), 1.55);
             }
         }
-        commands.entity(id).insert(Parts(parts));
+        commands.entity(id).insert(Parts(parts, *body));
     }
 }
 
@@ -192,6 +200,9 @@ fn illuminate(
             s.center_radius = center.extend(body.radius * scale.x.abs());
             s.sun_layer = (inverse * sun.normalize_or_zero()).extend(s.sun_layer.w);
             s.inverse_rotation = Vec4::from_array(inverse.to_array());
+            if let BodyKind::Planet(world) | BodyKind::Moon(world) = body.kind {
+                s.climate = world.profile.into();
+            }
             s.weather = Vec4::new(
                 settings.seconds,
                 if temperature > 0.0 { activity } else { clouds },

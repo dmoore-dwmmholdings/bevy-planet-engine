@@ -55,9 +55,14 @@ pub struct Surface {
     pub volume: Handle<Image>,
     #[uniform(9)]
     pub forecast: crate::WeatherFrame,
+    #[uniform(10)]
+    pub ocean: crate::Ocean,
     pub blend: bool,
 }
 impl Material for Surface {
+    fn vertex_shader() -> ShaderRef {
+        Self::fragment_shader()
+    }
     fn fragment_shader() -> ShaderRef {
         "embedded://bevy_planet_engine/surface.wesl".into()
     }

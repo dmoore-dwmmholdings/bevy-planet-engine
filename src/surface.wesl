@@ -1,4 +1,4 @@
-import bevy_pbr::render::{forward_io::VertexOutput, mesh_view_bindings::view};
+import bevy_pbr::render::{forward_io::{VertexOutput,Vertex,decompress_vertex}, mesh_view_bindings::view,mesh_functions,view_transformations::position_world_to_clip};
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(0) var<uniform> center_radius: vec4f;
 @group(constants::MATERIAL_BIND_GROUP) @binding(1) var<uniform> sun_layer: vec4f;
@@ -13,6 +13,62 @@ struct Climate {
     colors: array<vec4f,8>,
 }
 @group(constants::MATERIAL_BIND_GROUP) @binding(6) var<uniform> env: Climate;
+
+struct Sea {
+    axes: array<vec4f,16>,
+    waves: array<vec4f,16>,
+    tide: array<vec4f,3>,
+    scale: vec4f,
+}
+@group(constants::MATERIAL_BIND_GROUP) @binding(10) var<uniform> sea: Sea;
+
+fn tide_m(p:vec3f)->f32 {
+    let tensor_p=vec3f(dot(sea.tide[0].xyz,p),dot(sea.tide[1].xyz,p),dot(sea.tide[2].xyz,p));
+    return dot(tensor_p,p);
+}
+
+// XYZ are tangent slopes, W is vertical displacement in meters.
+// Filter modes whose wavelengths cannot be resolved at this footprint.
+fn swell(p:vec3f, footprint:f32)->vec4f {
+    var result=vec4f(0.0);
+    for(var i=0;i<16;i++){
+        let a=sea.axes[i];
+        let weight=1.0-smoothstep(0.85,2.9,a.w*footprint);
+        if weight>0.0 {
+            let w=sea.waves[i];
+            let d=clamp(dot(a.xyz,p),-1.0,1.0);
+            let phase=asin(d)*sea.scale.x*a.w+w.y;
+            let tangent=(a.xyz-p*d)*inverseSqrt(max(0.000001,1.0-d*d));
+            result+=vec4f(tangent*(a.w*cos(phase)),sin(phase))*(weight*w.x);
+        }
+    }
+    return result;
+}
+
+@vertex
+fn vertex(input:Vertex)->VertexOutput {
+    var out:VertexOutput;
+    let v=decompress_vertex(input,input.instance_index);
+    let model=mesh_functions::get_world_from_local(input.instance_index);
+    var pos=v.position;
+    @if(VERTEX_UVS_A) {
+        out.uv=v.uv;
+        if sun_layer.w<0.5 && v.uv.x<0.002 && env.style.x!=3.0 {
+            let p=normalize(pos);
+            let base=mesh_functions::mesh_position_local_to_world(model,vec4f(pos,1.0));
+            let dist=distance(view.world_position,base.xyz)/center_radius.w;
+            let waves=swell(p,dist*sea.scale.x*0.006);
+            let level=(tide_m(p)+waves.w)/sea.scale.x;
+            pos+=p*(max(v.uv.x,level)-max(0.0,v.uv.x));
+        }
+    }
+    out.world_position=mesh_functions::mesh_position_local_to_world(model,vec4f(pos,1.0));
+    out.position=position_world_to_clip(out.world_position.xyz);
+    out.world_normal=mesh_functions::mesh_normal_local_to_world(v.normal,input.instance_index);
+    @if(VERTEX_OUTPUT_INSTANCE_INDEX)
+    out.instance_index=input.instance_index;
+    return out;
+}
 
 fn local_dir(v: vec3f) -> vec3f {
     let q = inverse_rotation;
@@ -320,18 +376,24 @@ fn planet(p: vec3f, n: vec3f, eye: vec3f, data: vec2f, range: f32) -> vec3f {
     let zoom=1.0-smoothstep(0.03,0.36,range);
     let fine = detail(p*1.1,n)+0.45*detail(p*4.8,n)+env.climate.w*close_detail(q,n,range);
     let slope = 1.0-clamp(dot(n,p),0.0,1.0);
-    let elevation = data.x + fine.w*mix(0.00085,0.00015,zoom);
+    var waves=vec4f(0.0);
+    var level=0.0;
+    if data.x<0.002 && env.style.x!=3.0 {
+        let pixel=range*sea.scale.x*0.00087/max(0.13,abs(dot(p,eye)));
+        waves=swell(p,pixel);
+        level=(tide_m(p)+waves.w)/sea.scale.x;
+    }
+    let elevation=data.x-level+fine.w*mix(0.00085,0.000016,zoom);
     let region = fractal(p*18.0 + weather.z)-0.5;
     let wet = data.y + fine.w*0.14 + region*0.38 + env.climate.y;
     let latitude = abs(p.y) + fine.w*0.035;
     let heat = 0.86-latitude*latitude+env.climate.x+region*0.24;
-    let land = smoothstep(-0.00012,0.00012,elevation);
+    let edge=mix(0.00012,0.000012,zoom);
+    let land=smoothstep(-edge,edge,elevation);
     let polar = 1.0-smoothstep(-0.05,0.08,heat);
     let cold = heat-elevation*42.0+0.46*slope;
     let snow = 1.0-smoothstep(-0.08,0.19,cold);
-    let flow = vec3f(weather.x*0.008,0.0,0.0);
-    let wave = detail(p*1.9+flow,p).xyz+detail(p*2.9-flow,p).xyz+close_detail(p+0.013*flow,p,range).xyz;
-    let normal = normalize(mix(p+(0.048+0.082*zoom)*wave,n+(0.29+0.27*zoom)*fine.xyz,land));
+    let normal=normalize(mix(p-waves.xyz,n+(0.29+0.27*zoom)*fine.xyz,land));
     let nl = dot(p,sun);
     let day = smoothstep(-0.09,0.08,nl);
     let light = (max(0.0,dot(normal,sun))+0.10*zoom*max(0.0,nl))*day;
@@ -378,21 +440,13 @@ fn planet(p: vec3f, n: vec3f, eye: vec3f, data: vec2f, range: f32) -> vec3f {
     let base = mix(mix(ocean,soil,land),env.colors[7].rgb,polar);
     var color = base*(vec3f(0.008,0.014,0.028)+1.44*light)+vec3f(1.0,0.91,0.76)*reflection;
     if range<0.36 && land<1.0 && env.style.x!=3.0 {
-        // Cross swells in sphere-local space. Use the same phase to light
-        // the flanks and scatter foam along the crest of each wave.
-        let t = weather.x;
-        let wind = dot(p,vec3f(0.26,0.87,-0.42));
-        let crosswind = dot(p,vec3f(-0.83,0.37,0.35));
-        let a = wind*6720.0 + 8.0*noise(p*550.0) - 1.2*t;
-        let b = (wind+0.53*crosswind)*14800.0 + 4.0*noise(p*1630.0) - 2.0*t;
-        let crest = sin(a)+0.69*sin(b)+0.73*wave.x;
-        let face = 0.17*cos(a)+0.11*cos(b)+0.25*wave.y;
-        let whitecap = smoothstep(1.5,1.92,crest)*smoothstep(0.39,0.74,noise(p*3030.0));
-        let wash = 1.0-smoothstep(0.0,0.00053,abs(data.x));
-        let foam = whitecap*0.52+wash*smoothstep(-0.6,0.84,crest+wave.z);
-        let tide = zoom*(1.0-land)*(1.0-polar);
-        color*=max(0.4,1.0+tide*face);
-        color+=tide*light*(vec3f(0.63,0.78,0.82)*foam+env.sky.rgb*0.19*max(0.0,face));
+        let depth=max(0.0,-elevation)*sea.scale.x;
+        let crest=smoothstep(0.20,0.82,waves.w);
+        let wash=1.0-smoothstep(0.0,6.0,depth);
+        let foam=wash*(0.23+0.73*crest)+0.6*crest*smoothstep(0.11,0.24,length(waves.xyz));
+        let grazing=pow(1.0-clamp(dot(eye,normal),0.0,1.0),4.0);
+        let reflected=env.sky.rgb*env.sky.w*(0.03+0.34*grazing);
+        color+=zoom*(1.0-land)*(1.0-polar)*day*(vec3f(0.75,0.85,0.94)*foam*light+reflected);
     }
     color*=mix(vec3f(1.0),sun_transmission(q),day);
     if weather.y*forecast.state.w>0.0 && nl>0.0 && length(q)<1.041 {

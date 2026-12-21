@@ -89,6 +89,7 @@ fn surface(shared: &Materials, layer: f32) -> Surface {
         detail: shared.detail.clone(),
         volume: shared.volume.clone(),
         forecast: default(),
+        ocean: default(),
         inverse_rotation: Vec4::W,
         climate: crate::Profile::default().into(),
         blend: layer == 2.0 || layer == 5.0,
@@ -203,6 +204,19 @@ fn illuminate(
                 (w.seed, settings.clouds as u8 as f32, 0.0, 0.0)
             }
         };
+        let mut ocean = crate::Ocean::default();
+        if let BodyKind::Planet(w) = body.kind {
+            ocean = w.ocean(settings.seconds);
+            if body.mass > 0. {
+                for (source, other, _) in &bodies {
+                    if matches!(source.kind, BodyKind::Sun(_) | BodyKind::Moon(_)) {
+                        let local = inverse * (other.translation() - center)
+                            / (body.radius * scale.x.abs());
+                        ocean.add_tide(local, source.mass / body.mass);
+                    }
+                }
+            }
+        }
         for &child in &parts.0 {
             let Ok(handle) = handles.get(child) else {
                 continue;
@@ -210,6 +224,7 @@ fn illuminate(
             let Some(mut s) = materials.get_mut(&handle.0) else {
                 continue;
             };
+            s.ocean = ocean;
             s.center_radius = center.extend(body.radius * scale.x.abs());
             s.sun_layer = (inverse * sun.normalize_or_zero()).extend(s.sun_layer.w);
             s.inverse_rotation = Vec4::from_array(inverse.to_array());

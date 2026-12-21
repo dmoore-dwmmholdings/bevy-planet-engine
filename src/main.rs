@@ -205,6 +205,17 @@ impl Viewer {
         }
         v
     }
+    fn moon(&self) -> Vec3 {
+        // Inclined circular orbit in the standalone viewer, one lap in four minutes.
+        let axis = MOON.cross(Vec3::Z).normalize();
+        Quat::from_axis_angle(axis, self.time * std::f32::consts::TAU / 240.) * MOON
+    }
+    fn ocean(&self) -> bevy_planet_engine::Ocean {
+        let mut sea = self.world.ocean(self.time);
+        sea.add_tide(self.moon(), 0.01);
+        sea.add_tide(self.sun_dir() * 300., 250.);
+        sea
+    }
     fn sun_dir(&self) -> Vec3 {
         Vec3::new(self.sun.sin(), 0.48, self.sun.cos()).normalize()
     }
@@ -220,7 +231,7 @@ impl Viewer {
         let (center, radius) = match self.focus {
             Focus::Pair => (Vec3::X * 0.46, 1.0),
             Focus::Planet => (Vec3::ZERO, 1.0),
-            Focus::Moon => (MOON, RADIUS),
+            Focus::Moon => (self.moon(), RADIUS),
         };
         let fit = if self.focus == Focus::Pair {
             (1.55 / aspect).max(1.0)
@@ -288,8 +299,8 @@ fn main() -> AppExit {
                 controls,
                 editor::update::<Viewer>,
                 regenerate,
-                orbit_camera,
                 animate,
+                orbit_camera,
                 update_hud,
                 capture,
             )
@@ -328,7 +339,7 @@ fn setup(
     for layer in [Layer::Planet, Layer::Moon, Layer::Air, Layer::Sky] {
         let (center, radius, mesh) = match layer {
             Layer::Planet => (Vec3::ZERO, 1.0, v.world.mesh(Body::Planet, SUBDIVISIONS)),
-            Layer::Moon => (MOON, RADIUS, v.world.mesh(Body::Moon, SUBDIVISIONS)),
+            Layer::Moon => (v.moon(), RADIUS, v.world.mesh(Body::Moon, SUBDIVISIONS)),
             Layer::Air => (Vec3::ZERO, 1.07, atmosphere_mesh()),
             Layer::Sky => {
                 let mut sphere = Sphere::new(1.0).mesh().ico(8).unwrap();
@@ -344,6 +355,7 @@ fn setup(
             detail: detail.clone(),
             volume: volume.clone(),
             forecast: v.world.weather(v.time),
+            ocean: v.ocean(),
             inverse_rotation: Vec4::W,
             climate: v.world.profile.into(),
             blend: layer == Layer::Air,
@@ -536,12 +548,15 @@ fn animate(
     mut v: ResMut<Viewer>,
     time: Res<Time>,
     mut surfaces: ResMut<Assets<Surface>>,
-    mut layers: Query<(&Layer, &mut Visibility)>,
+    mut layers: Query<(&Layer, &mut Visibility, &mut Transform)>,
 ) {
     if v.moving {
         v.time += time.delta_secs();
     }
-    for (layer, mut vis) in &mut layers {
+    for (layer, mut vis, mut transform) in &mut layers {
+        if *layer == Layer::Moon {
+            transform.translation = v.moon();
+        }
         *vis = match (v.focus, layer) {
             (Focus::Planet, Layer::Moon) | (Focus::Moon, Layer::Planet | Layer::Air) => {
                 Visibility::Hidden
@@ -549,7 +564,12 @@ fn animate(
             _ => Visibility::Visible,
         };
     }
+    let sea = v.ocean();
     for (_, s) in surfaces.iter_mut() {
+        s.ocean = sea;
+        if s.sun_layer.w == 1. {
+            s.center_radius = v.moon().extend(RADIUS);
+        }
         s.sun_layer = v.sun_dir().extend(s.sun_layer.w);
         s.weather = v.weather();
         s.forecast = v.world.weather(v.time);

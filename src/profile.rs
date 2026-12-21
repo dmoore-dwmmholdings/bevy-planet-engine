@@ -50,6 +50,7 @@ pub struct Profile {
     pub density: f32,
     pub clouds: f32,
     pub weather: crate::WeatherSettings,
+    pub water: crate::WaterSettings,
     /// Strength of small-scale displacement and material texture.
     pub roughness: f32,
 }
@@ -66,6 +67,7 @@ impl Default for Profile {
             density: 1.0,
             clouds: 1.0,
             weather: Default::default(),
+            water: Default::default(),
             roughness: 1.0,
         }
     }
@@ -131,6 +133,15 @@ impl Preset {
                 sky,
                 density,
                 clouds,
+                water: crate::WaterSettings {
+                    runoff: match self {
+                        Self::Desert => 0.12,
+                        Self::Volcanic => 0.,
+                        Self::Frozen => 0.25,
+                        _ => 1.,
+                    },
+                    ..Default::default()
+                },
                 weather: crate::WeatherSettings {
                     haze: match self {
                         Self::Desert => 1.8,

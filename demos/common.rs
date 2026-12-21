@@ -11,6 +11,7 @@ pub struct Playback {
     pub time: f32,
     pub capture: Option<String>,
     pub paused: bool,
+    pub editor: bool,
 }
 
 pub fn demo(title: &str) -> App {
@@ -18,6 +19,7 @@ pub fn demo(title: &str) -> App {
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
+            "--editor" => playback.editor = true,
             "--time" => playback.time = args.next().unwrap().parse().unwrap(),
             "--capture" => playback.capture = Some(args.next().expect("PNG path")),
             _ => panic!("Expected --time SECONDS or --capture PATH.png"),

@@ -96,7 +96,7 @@ pub fn panel(mut commands: Commands) {
                 width: px(PANEL_WIDTH),
                 height: percent(100),
                 padding: UiRect::axes(px(23), px(24)),
-                row_gap: px(8),
+                row_gap: px(6),
                 flex_direction: FlexDirection::Column,
                 ..default()
             },
@@ -107,6 +107,13 @@ pub fn panel(mut commands: Commands) {
     label(&mut commands, panel, "Create a world", 28.0, Color::WHITE);
     let mode = button(&mut commands, panel, "", Action::Terrain, true);
     commands.entity(mode).insert(Readout::Type);
+    button(
+        &mut commands,
+        panel,
+        "Planet generator     G",
+        Action::Editor,
+        true,
+    );
     stepper(&mut commands, panel, Readout::Seed, Action::Seed);
     stepper(&mut commands, panel, Readout::Sea, Action::Sea);
     stepper(&mut commands, panel, Readout::Size, Action::Size);
@@ -136,7 +143,7 @@ pub fn panel(mut commands: Commands) {
     label(
         &mut commands,
         panel,
-        "Click or drag to set an orbit. Scroll to zoom. Red rings mark occupied orbits.",
+        "Drag to set an orbit or rotate in Inspect. Scroll to zoom. Red marks occupied orbits.",
         14.0,
         MUTED,
     );
@@ -199,7 +206,7 @@ pub fn labels(w: Res<Workshop>, play: Res<Playback>, mut labels: Query<(&Readout
             Readout::Type => if w.rocky {
                 "Cratered moon   /   Switch"
             } else {
-                "Ocean planet   /   Switch"
+                "Planet   /   Switch"
             }
             .into(),
             Readout::Sea => {

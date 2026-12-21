@@ -12,6 +12,16 @@ pub enum Terrain {
     Spires,
     Islands,
 }
+impl Terrain {
+    pub const ALL: [Self; 6] = [
+        Self::Continents,
+        Self::Dunes,
+        Self::Glaciers,
+        Self::Calderas,
+        Self::Spires,
+        Self::Islands,
+    ];
+}
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]

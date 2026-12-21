@@ -1,12 +1,18 @@
 //! Create a body, position its orbit on the XZ plane, then hand it to gravity.
 #[path = "../../common.rs"]
 mod common;
+#[path = "../../../src/editor.rs"]
+mod editor;
 #[cfg(test)]
 mod tests;
 mod ui;
-use bevy::{input::mouse::AccumulatedMouseScroll, prelude::*};
+use bevy::{
+    input::mouse::{AccumulatedMouseMotion, AccumulatedMouseScroll, MouseScrollUnit},
+    prelude::*,
+};
 use bevy_planet_engine::{
-    BodyKind, CelestialBody, Gravity, GravityMember, GravityPlugin, Star, Velocity, World,
+    Body, BodyKind, CelestialBody, Gravity, GravityMember, GravityPlugin, Preset, Star,
+    SurfaceSampler, Velocity, World,
 };
 use common::Playback;
 use std::f32::consts::TAU;
@@ -21,12 +27,13 @@ fn main() -> AppExit {
         .add_plugins(GravityPlugin)
         .init_resource::<Workshop>()
         .init_resource::<Actions>()
-        .add_systems(Startup, (stage, ui::panel))
+        .add_systems(Startup, (stage, ui::panel, editor::setup))
         .add_systems(
             Update,
             (
                 ui::input,
                 pick_orbit,
+                editor::update::<Workshop>,
                 apply_actions,
                 change_sun,
                 update_scene,
@@ -53,6 +60,10 @@ struct Workshop {
     orbit: f32,
     angle: f32,
     inspect: bool,
+    editor: bool,
+    clearance: f32,
+    yaw: f32,
+    pitch: f32,
     pending: bool,
     speed: f32,
     zoom: f32,
@@ -70,6 +81,10 @@ impl Default for Workshop {
             orbit: 6.0,
             angle: 3.56,
             inspect: false,
+            editor: false,
+            clearance: 2.7,
+            yaw: 0.,
+            pitch: 0.,
             pending: true,
             speed: 1.0,
             zoom: 1.0,
@@ -80,6 +95,23 @@ impl Default for Workshop {
     }
 }
 
+impl editor::Editable for Workshop {
+    fn world(&self) -> World {
+        self.world
+    }
+    fn showing(&self) -> bool {
+        self.editor
+    }
+    fn toggle(&mut self) {
+        self.editor = !self.editor;
+    }
+    fn apply(&mut self, w: World) {
+        self.world = w;
+        self.rocky = false;
+        self.pending = true;
+        self.note.clear();
+    }
+}
 impl Workshop {
     fn body(&self) -> CelestialBody {
         let kind = if self.rocky {
@@ -102,6 +134,7 @@ impl Workshop {
 enum Action {
     Seed(i32),
     Terrain,
+    Editor,
     Sea(i32),
     Size(i32),
     Distance(i32),
@@ -137,6 +170,8 @@ fn stage(
     mut gravity: ResMut<Gravity>,
     play: Res<Playback>,
 ) {
+    w.editor = play.editor;
+    w.inspect = play.editor;
     gravity.time_scale = if play.paused { 0.0 } else { w.speed };
     commands.spawn((
         CelestialBody::sun(14, 1.22, SOLAR_MASS),
@@ -150,7 +185,7 @@ fn stage(
             Vec3::new(2.2, 0.0, -2.5),
         ),
         (
-            CelestialBody::planet(2048, 0.76, 0.10),
+            CelestialBody::new(BodyKind::Planet(Preset::Lagoon.world(2048)), 0.76, 0.10),
             Vec3::new(7.8, 0.0, 3.8),
         ),
     ] {
@@ -166,8 +201,26 @@ fn pick_orbit(
     camera: Single<(&Camera, &GlobalTransform), With<Camera3d>>,
     mouse: Res<ButtonInput<MouseButton>>,
     scroll: Res<AccumulatedMouseScroll>,
+    motion: Res<AccumulatedMouseMotion>,
 ) {
+    if w.editor && editor::over_panel(&window) {
+        return;
+    }
     if w.inspect {
+        let sensitivity = match scroll.unit {
+            MouseScrollUnit::Line => 0.16,
+            MouseScrollUnit::Pixel => 0.002,
+        };
+        w.clearance = (w.clearance * (-scroll.delta.y * sensitivity).exp()).clamp(0.009, 4.);
+        if mouse.pressed(MouseButton::Left)
+            && window
+                .cursor_position()
+                .is_some_and(|p| p.x > ui::PANEL_WIDTH)
+        {
+            let scale = 0.005 * w.clearance.min(1.);
+            w.yaw += motion.delta.x * scale;
+            w.pitch = (w.pitch + motion.delta.y * scale).clamp(-1.54, 1.54);
+        }
         return;
     }
     w.zoom = (w.zoom * (-scroll.delta.y * 0.06).exp()).clamp(0.5, 1.7);
@@ -195,6 +248,10 @@ fn apply_actions(
     for action in actions.0.drain(..) {
         w.note.clear();
         match action {
+            Action::Editor => {
+                w.editor = !w.editor;
+                continue;
+            }
             Action::Sun => {
                 w.star_index = (w.star_index + 1) % TEMPERATURES.len();
                 continue;
@@ -279,6 +336,7 @@ fn update_scene(
     window: Single<&Window>,
     mut camera: Single<&mut Transform, With<Camera3d>>,
     mut draft: DraftQuery,
+    mut cache: Local<Option<(World, Body, SurfaceSampler)>>,
     mut system: Query<&mut Visibility, (With<InSystem>, Without<Draft>)>,
 ) {
     let (body, transform, vis) = &mut *draft;
@@ -297,13 +355,34 @@ fn update_scene(
             Visibility::Visible
         };
     }
-    transform.rotation = Quat::from_rotation_y(play.time * 0.18);
+    transform.rotation = if w.inspect {
+        Quat::from_euler(EulerRot::XYZ, w.pitch, w.yaw, 0.)
+    } else {
+        Quat::from_rotation_y(play.time * 0.18)
+    };
     let aspect = window.width() / window.height().max(1.0);
-    let panel_fraction = (ui::PANEL_WIDTH / window.width()).min(0.55);
+    let panel_fraction = if w.editor {
+        0.
+    } else {
+        (ui::PANEL_WIDTH / window.width()).min(0.55)
+    };
     let scale = (1.16 / (aspect * (1.0 - panel_fraction))).max(1.0);
     let (focus, dir, distance) = if w.inspect {
         transform.translation = Vec3::new(5.0, -2.4, -4.0);
-        (transform.translation, Vec3::Z, 3.7 * w.radius * scale)
+        let kind = if w.rocky { Body::Moon } else { Body::Planet };
+        if cache
+            .as_ref()
+            .is_none_or(|(world, b, _)| *world != w.world || *b != kind)
+        {
+            *cache = Some((w.world, kind, w.world.sampler(kind)));
+        }
+        let dir = Dir3::new(transform.rotation.inverse() * Vec3::Z).unwrap();
+        let surface = cache.as_ref().unwrap().2.radius(dir);
+        (
+            transform.translation,
+            Vec3::Z,
+            (surface + w.clearance * scale) * w.radius,
+        )
     } else {
         transform.translation = w.position();
         (
@@ -312,7 +391,12 @@ fn update_scene(
             29.0 * w.zoom * scale,
         )
     };
-    let target = focus - Vec3::X * distance * 0.384 * aspect * panel_fraction;
+    let shift = if w.inspect {
+        (w.clearance / 2.7).min(1.)
+    } else {
+        1.
+    };
+    let target = focus - Vec3::X * distance * 0.384 * aspect * panel_fraction * shift;
     **camera = Transform::from_translation(target + dir * distance).looking_at(target, Vec3::Y);
 }
 

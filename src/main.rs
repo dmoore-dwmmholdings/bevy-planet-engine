@@ -1,3 +1,4 @@
+mod editor;
 use bevy::{
     core_pipeline::tonemapping::Tonemapping,
     input::mouse::{AccumulatedMouseMotion, AccumulatedMouseScroll, MouseScrollUnit},
@@ -36,6 +37,7 @@ struct Viewer {
     clouds: bool,
     moving: bool,
     hud: bool,
+    editor: bool,
     capture: Option<String>,
 }
 impl Default for Viewer {
@@ -53,7 +55,25 @@ impl Default for Viewer {
             clouds: true,
             moving: true,
             hud: true,
+            editor: false,
             capture: None,
+        }
+    }
+}
+impl editor::Editable for Viewer {
+    fn world(&self) -> World {
+        self.world
+    }
+    fn showing(&self) -> bool {
+        self.editor
+    }
+    fn toggle(&mut self) {
+        self.editor = !self.editor;
+    }
+    fn apply(&mut self, w: World) {
+        self.world = w;
+        if self.focus == Focus::Moon {
+            self.focus = Focus::Planet;
         }
     }
 }
@@ -80,6 +100,16 @@ impl Viewer {
                     } else {
                         v.world.profile.palette = preset;
                     }
+                }
+                "--editor" => v.editor = true,
+                "--terrain" => {
+                    let name = value();
+                    v.world.profile.terrain = bevy_planet_engine::Terrain::ALL
+                        .into_iter()
+                        .find(|p| format!("{p:?}").eq_ignore_ascii_case(&name))
+                        .expect(
+                            "expected continents, dunes, glaciers, calderas, spires or islands",
+                        );
                 }
                 "--sky" => {
                     let hex = value();
@@ -154,10 +184,10 @@ impl Viewer {
                 }
                 "--help" => {
                     println!(
-                        "Generation: --preset temperate|desert|frozen|volcanic|fungal|lagoon, then --palette NAME --sky RRGGBB --density N --clouds N --temperature N --moisture N --relief N --frequency N --roughness N"
+                        "Generation: --preset temperate|desert|frozen|volcanic|fungal|lagoon, then --terrain NAME --palette NAME --sky RRGGBB --density N --clouds N --temperature N --moisture N --relief N --frequency N --roughness N"
                     );
                     println!(
-                        "bevy-planet-engine [--seed N] [--sea LEVEL] [--impacts N] [--lod 0..10] [--planet|--moon] [--altitude RADII] [--yaw DEGREES] [--tilt DEGREES] [--clear] [--still] [--no-hud] [--capture FILE.png]"
+                        "bevy-planet-engine [--seed N] [--sea LEVEL] [--impacts N] [--editor] [--lod 0..10] [--planet|--moon] [--altitude RADII] [--yaw DEGREES] [--tilt DEGREES] [--clear] [--still] [--no-hud] [--capture FILE.png]"
                     );
                     std::process::exit(0);
                 }
@@ -234,11 +264,12 @@ fn main() -> AppExit {
     // The material plugin starts loading its shader as soon as it is added.
     bevy::asset::embedded_asset!(&mut app, "surface.wesl");
     app.add_plugins((MaterialPlugin::<Surface>::default(), TerrainLodPlugin))
-        .add_systems(Startup, setup)
+        .add_systems(Startup, (setup, editor::setup))
         .add_systems(
             Update,
             (
                 controls,
+                editor::update::<Viewer>,
                 regenerate,
                 orbit_camera,
                 animate,
@@ -339,6 +370,7 @@ fn controls(
     keys: Res<ButtonInput<KeyCode>>,
     buttons: Res<ButtonInput<MouseButton>>,
     motion: Res<AccumulatedMouseMotion>,
+    windows: Query<&Window>,
     scroll: Res<AccumulatedMouseScroll>,
     time: Res<Time>,
 ) {
@@ -382,6 +414,9 @@ fn controls(
     }
     v.sun +=
         (keys.pressed(ArrowRight) as i8 - keys.pressed(ArrowLeft) as i8) as f32 * time.delta_secs();
+    if v.editor && windows.iter().any(editor::over_panel) {
+        return;
+    }
     if buttons.pressed(MouseButton::Left) {
         let sensitivity = 0.005 * (v.zoom * 2.5).min(1.0);
         v.yaw -= motion.delta.x * sensitivity;
@@ -536,7 +571,7 @@ fn update_hud(
                 text.0 = next;
             }
         } else if text.0.is_empty() {
-            text.0="1  System    2  Planet    3  Moon    Drag  Orbit    Right drag  Tilt    Scroll  Zoom    P / N  Seed    [ / ]  Sea    Arrows  Sun    C  Clouds    Space  Pause    H  Hide".into();
+            text.0="G  Generator    1  System    2  Planet    3  Moon    Drag  Orbit    Right drag  Tilt    Scroll  Zoom    P / N  Seed    [ / ]  Sea    Arrows  Sun    C  Clouds    Space  Pause    H  Hide".into();
         }
     }
 }

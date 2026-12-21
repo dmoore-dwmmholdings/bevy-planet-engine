@@ -103,3 +103,37 @@ fn stellar_preset_does_not_change_gravity_and_pause_stops_motion() {
     act(&mut app, &[Action::Pause, Action::Rate(1)]);
     assert_eq!(app.world().resource::<Gravity>().time_scale, 2.0);
 }
+
+#[test]
+fn planet_preserves_custom_biomes_at_launch() {
+    use editor::{Choice, Editable, Setting};
+    let mut app = sandbox();
+    let mut workshop = app.world_mut().resource_mut::<Workshop>();
+    let mut world = workshop.world;
+    let mut lod = bevy_planet_engine::LodSettings::default();
+    for choice in [
+        Choice::Load(Preset::Fungal),
+        Choice::Adjust(Setting::Terrain, 1),
+        Choice::Adjust(Setting::Moisture, -1),
+        Choice::Sky(0x39ffd3),
+        Choice::Adjust(Setting::Levels, -1),
+    ] {
+        choice.change(&mut world, &mut lod);
+    }
+    assert_eq!(world.seed, 42);
+    assert_eq!(world.profile.terrain, bevy_planet_engine::Terrain::Islands);
+    assert_eq!(world.profile.palette, Preset::Fungal);
+    assert_eq!(world.profile.sky, 0x39ffd3);
+    assert_eq!(lod.levels, 7);
+    workshop.apply(world);
+    act(&mut app, &[Action::Launch]);
+    let id = app.world().resource::<Workshop>().placed[2];
+    app.world_mut()
+        .resource_mut::<Workshop>()
+        .apply(Preset::Frozen.world(99));
+    app.update();
+    assert_eq!(
+        app.world().get::<CelestialBody>(id).unwrap().kind,
+        BodyKind::Planet(world)
+    );
+}

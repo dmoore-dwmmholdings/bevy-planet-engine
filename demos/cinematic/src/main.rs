@@ -1,13 +1,14 @@
-//! Six continuous camera moves, cut together into a looping one-minute tour.
+//! Seven continuous camera moves in a looping tour.
 #[path = "../../common.rs"]
 mod common;
 use bevy::prelude::*;
-use bevy_planet_engine::CelestialBody;
+use bevy_planet_engine::{BodyKind, CelestialBody, Preset};
 use common::Playback;
 
 const MOON: Vec3 = Vec3::new(1.84, 0.42, -0.48);
 const SUN: Vec3 = Vec3::new(-5.5, 1.6, 2.5);
-const SHOTS: u32 = 6;
+const ALIEN: Vec3 = Vec3::new(24., 0., -21.);
+const SHOTS: u32 = 7;
 const SECONDS: f32 = 10.0;
 
 #[derive(Component)]
@@ -21,6 +22,11 @@ fn main() -> AppExit {
 }
 
 fn stage(mut commands: Commands) {
+    commands.spawn((
+        CelestialBody::new(BodyKind::Planet(Preset::Fungal.world(42)), 1., 1.).with_resolution(176),
+        Transform::from_translation(ALIEN),
+        Spin(-0.008),
+    ));
     commands.spawn((
         CelestialBody::planet(42, 1.0, 1.0).with_resolution(220),
         Spin(0.025),
@@ -66,6 +72,10 @@ fn shot(index: u32, t: f32) -> Transform {
             MOON,
         ),
         3 => (dolly(SUN, 3.62 - 0.85 * t, -0.46 + 0.64 * t, 0.24), SUN),
+        5 => (
+            dolly(ALIEN, 3.95 - 0.98 * t, -0.62 + 0.51 * t, 0.14 - 0.3 * t),
+            ALIEN,
+        ),
         _ => (
             dolly(Vec3::ZERO, 4.6 + 0.85 * t, 1.86 - 0.48 * t, -0.14),
             Vec3::new(-0.42, 0.17, 0.63),

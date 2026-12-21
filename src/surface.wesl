@@ -214,12 +214,19 @@ fn fragment(in: VertexOutput) -> @location(0) vec4f {
     if layer>3.5 {return vec4f(photosphere(p,eye),1.0);}
     if layer>2.5 {return vec4f(sky(-eye),1.0);}
     if layer>1.5 {
-        let distance = length(cross(offset,eye));
-        let outer = max(0.0,distance-1.0);
-        let thickness = exp(-outer*104.0)*(1.0-smoothstep(1.04,1.067,distance));
-        let day = smoothstep(-0.25,0.46,dot(p,sun_layer.xyz));
+        // Integrate the visible segment, clipped to the observer when inside.
+        let observer = local_dir(view.world_position-center_radius.xyz)/center_radius.w;
+        let length_in_air = min(length(offset-observer),max(0.0,-2.0*dot(offset,eye)));
+        let step_size = length_in_air/12.0;
+        var density = 0.0;
+        for (var i=0; i<12; i++) {
+            let sample_pos = offset + eye*((f32(i)+0.5)*step_size);
+            density += exp(-max(0.0,length(sample_pos)-1.0)*94.0)*step_size;
+        }
+        let midpoint = normalize(offset+0.5*length_in_air*eye);
+        let day = smoothstep(-0.25,0.46,dot(midpoint,sun_layer.xyz));
         let light = mix(vec3f(0.49,0.16,0.06),vec3f(0.11,0.46,1.12),day);
-        return vec4f(light,day*thickness*smoothstep(0.88,1.0,distance)*0.64);
+        return vec4f(light,day*(1.0-exp(-4.3*density)));
     }
     let range = length(view.world_position-pos)/center_radius.w;
     if layer>0.5 {return vec4f(moon(p,n,eye,in.uv.y,range),1.0);}

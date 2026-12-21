@@ -35,6 +35,14 @@ impl Material for Surface {
     }
 }
 
+/// Draw the far side of the atmosphere. This stays visible when the camera
+/// enters the shell, and opaque terrain naturally occludes the far side.
+pub fn atmosphere_mesh() -> Mesh {
+    let mut shell = Sphere::new(1.0).mesh().ico(54).unwrap();
+    shell.invert_winding().unwrap();
+    shell
+}
+
 pub fn rock_map() -> Image {
     let mut image = Image::new(
         Extent3d {

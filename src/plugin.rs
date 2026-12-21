@@ -1,6 +1,6 @@
 use crate::{
     Body, BodyKind, CelestialBody,
-    material::{Surface, rock_map},
+    material::{Surface, atmosphere_mesh, rock_map},
 };
 use bevy::{prelude::*, transform::TransformSystems};
 
@@ -34,6 +34,7 @@ impl Default for SkySettings {
 struct Materials {
     detail: Handle<Image>,
     sphere: Handle<Mesh>,
+    shell: Handle<Mesh>,
 }
 
 #[derive(Component)]
@@ -57,6 +58,7 @@ fn prepare(
     commands.insert_resource(Materials {
         detail: images.add(rock_map()),
         sphere: meshes.add(Sphere::new(1.0).mesh().ico(52).unwrap()),
+        shell: meshes.add(atmosphere_mesh()),
     });
 }
 fn remove_visuals(
@@ -133,7 +135,7 @@ fn build_visuals(
                     meshes.add(world.mesh(Body::Planet, body.subdivisions)),
                     1.0,
                 );
-                add(2.0, shared.sphere.clone(), 1.07);
+                add(2.0, shared.shell.clone(), 1.07);
             }
             BodyKind::Moon(world) => add(
                 1.0,

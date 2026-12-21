@@ -6,7 +6,7 @@ use bevy::{
     render::view::screenshot::{Screenshot, ScreenshotCaptured},
     tasks::{AsyncComputeTaskPool, Task, futures::check_ready},
 };
-use bevy_planet_engine::material::{Surface, rock_map};
+use bevy_planet_engine::material::{Surface, atmosphere_mesh, rock_map};
 use bevy_planet_engine::{Body, SurfaceSampler, World};
 
 const MOON: Vec3 = Vec3::new(1.86, 0.46, -0.47);
@@ -227,7 +227,7 @@ fn setup(
         let (center, radius, mesh) = match layer {
             Layer::Planet => (Vec3::ZERO, 1.0, v.world.mesh(Body::Planet, SUBDIVISIONS)),
             Layer::Moon => (MOON, RADIUS, v.world.mesh(Body::Moon, SUBDIVISIONS)),
-            Layer::Air => (Vec3::ZERO, 1.07, Sphere::new(1.0).mesh().ico(54).unwrap()),
+            Layer::Air => (Vec3::ZERO, 1.07, atmosphere_mesh()),
             Layer::Sky => {
                 let mut sphere = Sphere::new(1.0).mesh().ico(8).unwrap();
                 sphere.invert_winding().unwrap();
@@ -235,7 +235,8 @@ fn setup(
             }
         };
         let material = surfaces.add(Surface {
-            center_radius: center.extend(radius),
+            // Atmosphere density uses altitude above the planet's unit radius.
+            center_radius: center.extend(if layer == Layer::Air { 1.0 } else { radius }),
             sun_layer: v.sun_dir().extend(layer as u8 as f32),
             weather: v.weather(),
             detail: detail.clone(),
@@ -507,6 +508,27 @@ fn capture(mut commands: Commands, v: Res<Viewer>, mut frames: Local<u32>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn closest_zoom_is_relative_to_each_body() {
+        for (focus, body, center, radius) in [
+            (Focus::Planet, Body::Planet, Vec3::ZERO, 1.0),
+            (Focus::Moon, Body::Moon, MOON, RADIUS),
+        ] {
+            let mut v = Viewer {
+                focus,
+                zoom: 0.009 / 2.22,
+                ..default()
+            };
+            let sampler = v.world.sampler(body);
+            for i in 0..48 {
+                v.yaw = i as f32 * 0.25;
+                let pos = (v.camera(1.6, Some(&sampler)).translation - center) / radius;
+                let clearance = pos.length() - sampler.radius(Dir3::new(pos).unwrap());
+                assert!((clearance - 0.009).abs() < 0.0001);
+            }
+        }
+    }
 
     #[test]
     fn keyboard_can_switch_focus_and_recover_the_seed() {

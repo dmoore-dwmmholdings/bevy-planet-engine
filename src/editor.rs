@@ -44,6 +44,10 @@ pub enum Setting {
     Storms,
     Speed,
     Haze,
+    Radius,
+    WaveWind,
+    Tides,
+    Runoff,
     Levels,
 }
 #[derive(Component, Copy, Clone)]
@@ -94,6 +98,30 @@ impl Choice {
                             .set_rates(seconds, p.weather.speed + 0.25 * d, p.weather.wind)
                     }
                     Storms => p.weather.storms = (p.weather.storms + 0.1 * d).clamp(0., 2.),
+                    Radius => {
+                        let scales = [
+                            20_000.,
+                            50_000.,
+                            100_000.,
+                            250_000.,
+                            500_000.,
+                            1_000_000.,
+                            3_000_000.,
+                            6_371_000.,
+                            10_000_000.,
+                            20_000_000.,
+                        ];
+                        let radius = p.water.radius_m;
+                        p.water.radius_m = if step > 0 {
+                            scales.into_iter().find(|r| *r > radius)
+                        } else {
+                            scales.into_iter().rev().find(|r| *r < radius)
+                        }
+                        .unwrap_or(radius);
+                    }
+                    WaveWind => p.water.wind_m_s = (p.water.wind_m_s + 2. * d).clamp(0., 32.),
+                    Tides => p.water.tides = (p.water.tides + 0.5 * d).clamp(0., 5.),
+                    Runoff => p.water.runoff = (p.water.runoff + 0.25 * d).clamp(0., 3.),
                     Haze => p.weather.haze = (p.weather.haze + 0.1 * d).clamp(0., 3.),
                     Clouds => p.clouds = (p.clouds + 0.1 * d).clamp(0., 2.),
                     Levels => lod.levels = lod.levels.saturating_add_signed(step as i8).min(10),
@@ -121,6 +149,10 @@ impl Setting {
             Self::Wind => format!("{:+.2}", p.weather.wind),
             Self::Speed => format!("{:.2}x", p.weather.speed),
             Self::Storms => format!("{:.1}", p.weather.storms),
+            Self::Radius => format!("{:.0} km", p.water.radius_m / 1000.),
+            Self::WaveWind => format!("{:.0} m/s", p.water.wind_m_s),
+            Self::Tides => format!("{:.1}x", p.water.tides),
+            Self::Runoff => format!("{:.2}x", p.water.runoff),
             Self::Haze => format!("{:.1}", p.weather.haze),
             Self::Levels => {
                 if lod.levels == 0 {
@@ -163,7 +195,7 @@ fn button(c: &mut Commands, parent: Entity, title: &str, width: f32, choice: Cho
             choice,
             Node {
                 width: px(width),
-                height: px(27),
+                height: px(24),
                 justify_content: JustifyContent::Center,
                 align_items: AlignItems::Center,
                 border_radius: BorderRadius::all(px(5)),
@@ -190,7 +222,7 @@ pub fn setup(mut c: Commands) {
                 padding: UiRect::all(px(16)),
                 display: Display::None,
                 flex_direction: FlexDirection::Column,
-                row_gap: px(5),
+                row_gap: px(4),
                 border_radius: BorderRadius::all(px(12)),
                 ..default()
             },
@@ -234,6 +266,15 @@ pub fn setup(mut c: Commands) {
                 ("Wind", Wind),
                 ("Storms", Storms),
                 ("Speed", Speed),
+            ][..],
+        ),
+        (
+            "WATER",
+            &[
+                ("World radius", Radius),
+                ("Sea wind", WaveWind),
+                ("Tides", Tides),
+                ("Runoff", Runoff),
             ][..],
         ),
         ("DETAIL", &[("Geometry", Levels)][..]),

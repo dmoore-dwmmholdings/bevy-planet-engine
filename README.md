@@ -62,6 +62,30 @@ cargo run --locked -- --planet --editor --preset fungal --terrain islands --sky 
 | `--time` | Starting time in seconds, also used for still captures |
 | `--lod` | 0–10 geometry refinement levels, default 8 |
 
+## Explore water
+
+Press **R** in the viewer to find a large sunlit river. Scroll toward a bend to see the current. Press **2** to return to orbit. In the planet view the overlay reports the tide and wave at the point directly below the camera. These are predictions for an open water surface even when the camera is over land.
+
+| River network | Wind waves and coastal foam |
+| --- | --- |
+| [![River bends and tributaries](docs/channels.png)](docs/channels.png) | [![Wind waves](docs/water-coast.png)](docs/water-coast.png) |
+
+```sh
+cargo run --locked -- --river --clear
+cargo run --locked -- --planet --yaw -36 --tilt 83 --altitude 0.009 --sea-wind 16 --clear
+```
+
+The **Water** section of **G** controls the physical world radius, reference sea wind, tide multiplier and runoff. In Orbit Workshop the radius in the left panel controls the body's size in the scene. The physical radius in the right panel sets the conversion to meters. Weather wind also scales the reference sea wind. Setting sea wind to zero isolates tides. **C** and `--clear` hide the clouds without turning off the underlying weather simulation.
+
+| Viewer flags | Values |
+| --- | --- |
+| `--radius-km`, `--gravity` | 20–20,000 km, 0.5–40 m/s². Defaults are 100 km and 9.81 m/s². |
+| `--sea-wind` | 0–32 m/s, default 10 |
+| `--tides` | 0–5×, default 1 |
+| `--runoff` | 0–3×, default depends on the preset |
+
+The viewer moon completes an orbit in four minutes. In a host game the tidal forces follow the positions and masses of the scene's moons and stars. See [water research, equations and Bevy queries](docs/water.md) for the scale assumptions, limits, source papers and water balance tests.
+
 ## Watch the weather
 
 In the **G** panel, change haze, cloud cover, wind, storms and weather speed. Negative wind reverses the prevailing wind. Speed zero freezes just that planet’s weather. A storm setting of zero keeps fair-weather clouds. The viewer's **C** key hides clouds, rain and their shadows. **Space** pauses the scene.
@@ -172,6 +196,7 @@ The [sandbox](demos/sandbox) uses a fixed sun. Planets and rocky bodies attract 
 | Input | Action |
 | --- | --- |
 | G | Toggle the planet generator |
+| R | Locate a sunlit river when a drainage network is available |
 | 1 / 2 / 3 | Frame the pair, the planet or the moon. Press again to reset the camera. |
 | Left drag / wheel | Orbit / zoom. Zooming through the pair view focuses the planet. Select 3 to approach the moon. |
 | Right drag vertically | Tilt from a downward view toward the horizon |
@@ -247,7 +272,7 @@ cargo clippy --workspace --locked --all-targets -- -D warnings
 cargo test --workspace --locked
 ```
 
-Tests exercise weather timing, storm sampling, terrain families, closed edges, refinement budgets, mesh restoration, deterministic generation, camera clearance, controls, background regeneration, gravity, launch, pause and undo. Use the capture commands above to check GPU rendering separately.
+Tests exercise wave dispersion, equilibrium tides, river water balance, weather timing, storm sampling, terrain families, closed edges, refinement budgets, mesh restoration, deterministic generation, camera clearance, controls, background regeneration, gravity, launch, pause and undo. Use the capture commands above to check GPU rendering separately.
 
 ## Design references
 

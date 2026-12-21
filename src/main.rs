@@ -125,12 +125,18 @@ impl Viewer {
                 }
                 "--density" | "--clouds" | "--temperature" | "--moisture" | "--relief"
                 | "--frequency" | "--roughness" | "--weather-speed" | "--wind" | "--storms"
-                | "--haze" | "--time" => {
+                | "--haze" | "--time" | "--radius-km" | "--sea-wind" | "--tides" | "--runoff"
+                | "--gravity" => {
                     let n = value().parse::<f32>().expect("expected a number");
                     assert!(n.is_finite());
                     let p = &mut v.world.profile;
                     match arg.as_str() {
                         "--time" => v.time = n,
+                        "--radius-km" => p.water.radius_m = n.clamp(20., 20000.) * 1000.,
+                        "--gravity" => p.water.gravity_m_s2 = n.clamp(0.5, 40.),
+                        "--sea-wind" => p.water.wind_m_s = n.clamp(0., 32.),
+                        "--tides" => p.water.tides = n.clamp(0., 5.),
+                        "--runoff" => p.water.runoff = n.clamp(0., 3.),
                         "--wind" => p.weather.wind = n.clamp(-2., 2.),
                         "--weather-speed" => p.weather.speed = n.clamp(0., 4.),
                         "--storms" => p.weather.storms = n.clamp(0., 2.),
@@ -200,7 +206,7 @@ impl Viewer {
                         "Generation: --preset temperate|desert|frozen|volcanic|fungal|lagoon, then --terrain NAME --palette NAME --sky RRGGBB --density N --haze N --clouds N --wind N --storms N --weather-speed N --time SECONDS --temperature N --moisture N --relief N --frequency N --roughness N"
                     );
                     println!(
-                        "bevy-planet-engine [--seed N] [--sea LEVEL] [--impacts N] [--editor] [--lod 0..10] [--planet|--moon] [--altitude RADII] [--yaw DEGREES] [--tilt DEGREES] [--clear] [--still] [--no-hud] [--capture FILE.png]"
+                        "bevy-planet-engine [--seed N] [--sea LEVEL] [--impacts N] [--editor] [--lod 0..10] [--planet|--moon|--river] [--radius-km N] [--gravity N] [--sea-wind N] [--tides N] [--runoff N] [--altitude RADII] [--yaw DEGREES] [--tilt DEGREES] [--clear] [--still] [--no-hud] [--capture FILE.png]"
                     );
                     std::process::exit(0);
                 }
@@ -569,7 +575,7 @@ fn river_camera(
     v.yaw = point.x.atan2(point.z);
     v.pitch = -point.y.asin();
     v.tilt = 0.;
-    v.zoom = 0.023 / 2.22;
+    v.zoom = 0.068 / 2.22;
     println!(
         "River at {:.3} degrees yaw, {:.3} degrees pitch, {:.2} m3/s",
         v.yaw.to_degrees(),
@@ -667,11 +673,21 @@ fn update_hud(
                 100.0 * v.world.sea_level,
                 v.world.impacts
             );
+            let next = if v.focus == Focus::Planet {
+                let dir = Quat::from_euler(EulerRot::YXZ, v.yaw, v.pitch, 0.) * Vec3::Z;
+                let sample = v.ocean().sample(Dir3::new(dir).unwrap());
+                format!(
+                    "{next}    /    TIDE  {:+.2} m    /    WAVE  {:+.2} m",
+                    sample.tide_m, sample.wave_m
+                )
+            } else {
+                next
+            };
             if text.0 != next {
                 text.0 = next;
             }
         } else if text.0.is_empty() {
-            text.0="G  Generator    1  System    2  Planet    3  Moon    Drag  Orbit    Right drag  Tilt    Scroll  Zoom    P / N  Seed    [ / ]  Sea    Arrows  Sun    C  Clouds    Space  Pause    H  Hide".into();
+            text.0="G  Generator    1  System    2  Planet    3  Moon    R  River    Drag  Orbit    Right drag  Tilt    Scroll  Zoom    P / N  Seed    [ / ]  Sea    Arrows  Sun    C  Clouds    Space  Pause    H  Hide".into();
         }
     }
 }

@@ -405,13 +405,15 @@ fn stream(p:vec3f,range:f32,light:f32,land_color:vec3f)->vec3f {
     }
     if best>pixel+0.00014 || half_width<=0.000001 {return land_color;}
     let phase=downstream+weather.x*velocity;
+    let eddy=noise(q*sea.scale.x*0.043);
     let side_m=dot(q,cross(p,tangent))*sea.scale.x;
     let wake=noise((q*sea.scale.x-tangent*weather.x*velocity)*0.17);
-    let ripple=sin(phase*0.39+4.3*wake+side_m*0.23);
-    let foam=smoothstep(0.5,1.0,ripple)*smoothstep(0.47,0.85,wake)*min(1.0,velocity*0.39);
+    let ripple=sin(phase*0.39+7.8*wake+side_m*0.23+6.4*eddy);
+    let foam=smoothstep(0.54,1.0,ripple)*smoothstep(0.53,0.88,wake)*smoothstep(0.25,0.77,eddy)*min(1.0,velocity*0.42);
     let wet=mix(land_color,land_color*0.44,0.72*(1.0-smoothstep(0.0,pixel+0.00009,best)));
-    let water=mix(env.colors[1].rgb,env.colors[0].rgb,0.54)+env.sky.rgb*0.11;
-    let detail_fade=1.0-smoothstep(0.013,0.09,range);
+    let bank_distance=saturate(-best/max(0.000001,half_width));
+    let water=mix(env.colors[1].rgb,env.colors[0].rgb,0.36+0.49*bank_distance)+env.sky.rgb*0.088;
+    let detail_fade=1.0-smoothstep(0.014,0.13,range);
     let glimmer=water*(1.0+detail_fade*(0.23*ripple+0.50*(wake-0.5)))+vec3f(foam*detail_fade);
     let mask=(1.0-smoothstep(-pixel,pixel,best))*min(1.0,half_width/pixel);
     return mix(land_color,mix(wet,glimmer*(0.05+light),mask),1.0-smoothstep(0.52,1.5,range));
@@ -492,7 +494,8 @@ fn planet(p: vec3f, n: vec3f, eye: vec3f, data: vec2f, range: f32) -> vec3f {
         let wash=1.0-smoothstep(0.0,6.0,depth);
         let foam=wash*(0.23+0.73*crest)+0.6*crest*smoothstep(0.11,0.24,length(waves.xyz));
         let grazing=pow(1.0-clamp(dot(eye,normal),0.0,1.0),4.0);
-        let reflected=env.sky.rgb*env.sky.w*(0.03+0.34*grazing);
+        let reflected=env.sky.rgb*env.sky.w*(0.045+0.51*grazing);
+        color*=max(0.45,1.0+zoom*(1.0-land)*(1.0-polar)*2.9*dot(waves.xyz,eye));
         color+=zoom*(1.0-land)*(1.0-polar)*day*(vec3f(0.75,0.85,0.94)*foam*light+reflected);
     }
     if land>0.0 && env.style.x!=3.0 {

@@ -119,6 +119,9 @@ fn planet_preserves_custom_biomes_at_launch() {
         Choice::Adjust(Setting::Wind, -1),
         Choice::Adjust(Setting::Storms, 1),
         Choice::Adjust(Setting::Speed, 1),
+        Choice::Adjust(Setting::Tides, 1),
+        Choice::Adjust(Setting::Radius, 1),
+        Choice::Adjust(Setting::WaveWind, 1),
         Choice::Adjust(Setting::Levels, -1),
     ] {
         choice.change(&mut world, &mut lod, 5.);
@@ -130,6 +133,9 @@ fn planet_preserves_custom_biomes_at_launch() {
     assert_eq!(lod.levels, 7);
     assert_eq!(world.profile.weather.wind, 0.75);
     assert_eq!(world.profile.weather.speed, 1.25);
+    assert_eq!(world.profile.water.tides, 1.5);
+    assert_eq!(world.profile.water.wind_m_s, 12.);
+    assert_eq!(world.profile.water.radius_m, 250_000.);
     workshop.apply(world);
     act(&mut app, &[Action::Launch]);
     let id = app.world().resource::<Workshop>().placed[2];

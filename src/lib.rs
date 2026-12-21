@@ -1,4 +1,6 @@
 //! Deterministic spherical and side-view terrain for Bevy.
+mod flat;
+pub use flat::{FlatChunk, FlatSample, FlatTerrain};
 mod landscape;
 mod landscape_render;
 pub use landscape::{Ground2d, Landscape2d};

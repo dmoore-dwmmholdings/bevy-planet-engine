@@ -28,14 +28,20 @@ pub fn demo(title: &str) -> App {
     playback.paused = playback.capture.is_some();
     let mut app = App::new();
     app.add_plugins((
-        DefaultPlugins.set(WindowPlugin {
-            primary_window: Some(Window {
-                title: title.into(),
-                resolution: (1440, 900).into(),
+        DefaultPlugins
+            .set(bevy::render::RenderPlugin {
+                // Do not capture the panels while the volume shader is still compiling.
+                synchronous_pipeline_compilation: playback.capture.is_some(),
+                ..default()
+            })
+            .set(WindowPlugin {
+                primary_window: Some(Window {
+                    title: title.into(),
+                    resolution: (1440, 900).into(),
+                    ..default()
+                }),
                 ..default()
             }),
-            ..default()
-        }),
         PlanetPlugin,
     ))
     .insert_resource(playback)
@@ -96,7 +102,13 @@ fn capture(
         commands.spawn(Screenshot::primary_window()).observe(
             move |shot: On<ScreenshotCaptured>, mut exit: MessageWriter<AppExit>| {
                 let img = shot.image.clone().try_into_dynamic().unwrap().into_rgb8();
-                assert!(img.as_raw().iter().any(|v| *v > 110), "Empty frame");
+                // Exclude the control panels from the render smoke test.
+                let (lo, hi) = img
+                    .enumerate_pixels()
+                    .filter(|(x, _, _)| *x >= img.width() / 3 && *x < 2 * img.width() / 3)
+                    .map(|(_, _, rgb)| rgb.0[1])
+                    .fold((255u8, 0u8), |(lo, hi), g| (lo.min(g), hi.max(g)));
+                assert!(hi - lo >= 12, "Empty scene, check shader startup");
                 img.save(&path).unwrap();
                 exit.write(AppExit::Success);
             },

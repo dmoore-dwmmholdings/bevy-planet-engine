@@ -61,6 +61,7 @@ struct Workshop {
     angle: f32,
     inspect: bool,
     editor: bool,
+    seconds: f32,
     clearance: f32,
     yaw: f32,
     pitch: f32,
@@ -82,6 +83,7 @@ impl Default for Workshop {
             angle: 3.56,
             inspect: false,
             editor: false,
+            seconds: 0.,
             clearance: 2.7,
             yaw: 0.,
             pitch: 0.,
@@ -96,6 +98,9 @@ impl Default for Workshop {
 }
 
 impl editor::Editable for Workshop {
+    fn seconds(&self) -> f32 {
+        self.seconds
+    }
     fn world(&self) -> World {
         self.world
     }
@@ -245,6 +250,7 @@ fn apply_actions(
     mut play: ResMut<Playback>,
     placed: Query<(&CelestialBody, &Transform), With<Velocity>>,
 ) {
+    w.seconds = play.time;
     for action in actions.0.drain(..) {
         w.note.clear();
         match action {

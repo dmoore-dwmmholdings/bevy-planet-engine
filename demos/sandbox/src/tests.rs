@@ -116,15 +116,20 @@ fn planet_preserves_custom_biomes_at_launch() {
         Choice::Adjust(Setting::Terrain, 1),
         Choice::Adjust(Setting::Moisture, -1),
         Choice::Sky(0x39ffd3),
+        Choice::Adjust(Setting::Wind, -1),
+        Choice::Adjust(Setting::Storms, 1),
+        Choice::Adjust(Setting::Speed, 1),
         Choice::Adjust(Setting::Levels, -1),
     ] {
-        choice.change(&mut world, &mut lod);
+        choice.change(&mut world, &mut lod, 5.);
     }
     assert_eq!(world.seed, 42);
     assert_eq!(world.profile.terrain, bevy_planet_engine::Terrain::Islands);
     assert_eq!(world.profile.palette, Preset::Fungal);
     assert_eq!(world.profile.sky, 0x39ffd3);
     assert_eq!(lod.levels, 7);
+    assert_eq!(world.profile.weather.wind, 0.75);
+    assert_eq!(world.profile.weather.speed, 1.25);
     workshop.apply(world);
     act(&mut app, &[Action::Launch]);
     let id = app.world().resource::<Workshop>().placed[2];

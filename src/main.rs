@@ -61,6 +61,9 @@ impl Default for Viewer {
     }
 }
 impl editor::Editable for Viewer {
+    fn seconds(&self) -> f32 {
+        self.time
+    }
     fn world(&self) -> World {
         self.world
     }
@@ -118,11 +121,17 @@ impl Viewer {
                     v.world.profile.sky = u32::from_str_radix(rgb, 16).expect("expected RRGGBB");
                 }
                 "--density" | "--clouds" | "--temperature" | "--moisture" | "--relief"
-                | "--frequency" | "--roughness" => {
+                | "--frequency" | "--roughness" | "--weather-speed" | "--wind" | "--storms"
+                | "--haze" | "--time" => {
                     let n = value().parse::<f32>().expect("expected a number");
                     assert!(n.is_finite());
                     let p = &mut v.world.profile;
                     match arg.as_str() {
+                        "--time" => v.time = n,
+                        "--wind" => p.weather.wind = n.clamp(-2., 2.),
+                        "--weather-speed" => p.weather.speed = n.clamp(0., 4.),
+                        "--storms" => p.weather.storms = n.clamp(0., 2.),
+                        "--haze" => p.weather.haze = n.clamp(0., 3.),
                         "--density" => p.density = n.clamp(0., 3.),
                         "--clouds" => p.clouds = n.clamp(0., 2.),
                         "--temperature" => p.temperature = n.clamp(-1., 1.),
@@ -184,7 +193,7 @@ impl Viewer {
                 }
                 "--help" => {
                     println!(
-                        "Generation: --preset temperate|desert|frozen|volcanic|fungal|lagoon, then --terrain NAME --palette NAME --sky RRGGBB --density N --clouds N --temperature N --moisture N --relief N --frequency N --roughness N"
+                        "Generation: --preset temperate|desert|frozen|volcanic|fungal|lagoon, then --terrain NAME --palette NAME --sky RRGGBB --density N --haze N --clouds N --wind N --storms N --weather-speed N --time SECONDS --temperature N --moisture N --relief N --frequency N --roughness N"
                     );
                     println!(
                         "bevy-planet-engine [--seed N] [--sea LEVEL] [--impacts N] [--editor] [--lod 0..10] [--planet|--moon] [--altitude RADII] [--yaw DEGREES] [--tilt DEGREES] [--clear] [--still] [--no-hud] [--capture FILE.png]"
@@ -248,19 +257,27 @@ enum Layer {
 fn main() -> AppExit {
     let mut app = App::new();
     let viewer = Viewer::from_args();
+    let capture_mode = viewer.capture.is_some();
     app.insert_resource(LodSettings {
         levels: viewer.levels,
         ..default()
     })
     .insert_resource(viewer)
-    .add_plugins(DefaultPlugins.set(WindowPlugin {
-        primary_window: Some(Window {
-            title: "Bevy Planet Engine".into(),
-            resolution: (1440, 900).into(),
-            ..default()
-        }),
-        ..default()
-    }));
+    .add_plugins(
+        DefaultPlugins
+            .set(bevy::render::RenderPlugin {
+                synchronous_pipeline_compilation: capture_mode,
+                ..default()
+            })
+            .set(WindowPlugin {
+                primary_window: Some(Window {
+                    title: "Bevy Planet Engine".into(),
+                    resolution: (1440, 900).into(),
+                    ..default()
+                }),
+                ..default()
+            }),
+    );
     // The material plugin starts loading its shader as soon as it is added.
     bevy::asset::embedded_asset!(&mut app, "surface.wesl");
     app.add_plugins((MaterialPlugin::<Surface>::default(), TerrainLodPlugin))

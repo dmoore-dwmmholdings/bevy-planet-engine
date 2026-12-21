@@ -57,7 +57,27 @@ cargo run --locked -- --planet --editor --preset fungal --terrain islands --sky 
 | `--relief`, `--frequency`, `--roughness` | 0.1–2, 0.35–3.5, 0–2. Higher frequency makes land features smaller. |
 | `--temperature`, `--moisture` | −1 to 1 |
 | `--sky`, `--density`, `--clouds` | RRGGBB, 0–3, 0–2 |
+| `--haze`, `--wind` | 0–3 aerosol strength, −2 to 2 signed wind multiplier |
+| `--storms`, `--weather-speed` | 0–2 storm intensity, 0–4 weather rate |
+| `--time` | Starting time in seconds, also used for still captures |
 | `--lod` | 0–10 geometry refinement levels, default 8 |
+
+## Watch the weather
+
+In the **G** panel, change haze, cloud cover, wind, storms and weather speed. Negative wind reverses the prevailing wind. Speed zero freezes just that planet’s weather. A storm setting of zero keeps fair-weather clouds. The viewer's **C** key hides clouds, rain and their shadows. **Space** pauses the scene.
+
+| Seed 42 · 0 seconds | Same camera · 36 seconds |
+| --- | --- |
+| [![Initial weather](docs/weather-0.png)](docs/weather-0.png) | [![Storm forming in the southwest](docs/weather-36.png)](docs/weather-36.png) |
+
+```sh
+cargo run --locked -- --planet --editor --time 36 --storms 1.3 --weather-speed 2
+cargo run --locked -- --planet --altitude 0.009 --yaw -36 --tilt 83
+```
+
+Clouds occupy a layer you can pass through. Watch their shadows move over the ocean, then look toward the horizon to see the atmosphere scatter the sunlight. The [research and implementation notes](docs/weather.md) explain the rendering model and how to query regional precipitation with `world.weather(seconds).sample(direction)`.
+
+![Low clouds and aerial perspective over the coast](docs/weather-coast.png)
 
 ## Add to a game
 
@@ -158,7 +178,7 @@ The [sandbox](demos/sandbox) uses a fixed sun. Planets and rocky bodies attract 
 | P / N | Previous / next seed. Both worlds regenerate in the background. |
 | [ / ] | Lower / raise sea level in steps of 0.2% of planet radius |
 | Left / right arrow | Change the sun direction |
-| C / Space | Toggle clouds / freeze cloud and ocean motion |
+| C / Space | Toggle clouds / freeze weather and ocean motion |
 | H | Toggle the overlay |
 
 ## Reproduce a view
@@ -227,7 +247,7 @@ cargo clippy --workspace --locked --all-targets -- -D warnings
 cargo test --workspace --locked
 ```
 
-Tests exercise terrain families, closed edges, refinement budgets, mesh restoration, deterministic generation, camera clearance, controls, background regeneration, gravity, launch, pause and undo. Use the capture commands above to check GPU rendering separately.
+Tests exercise weather timing, storm sampling, terrain families, closed edges, refinement budgets, mesh restoration, deterministic generation, camera clearance, controls, background regeneration, gravity, launch, pause and undo. Use the capture commands above to check GPU rendering separately.
 
 ## Design references
 

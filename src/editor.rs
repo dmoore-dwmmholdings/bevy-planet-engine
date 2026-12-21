@@ -15,6 +15,7 @@ pub trait Editable: Resource<Mutability = bevy::ecs::component::Mutable> {
     fn world(&self) -> World;
     fn apply(&mut self, world: World);
     fn showing(&self) -> bool;
+    fn seconds(&self) -> f32;
     fn toggle(&mut self);
 }
 
@@ -39,6 +40,10 @@ pub enum Setting {
     Sky,
     Density,
     Clouds,
+    Wind,
+    Storms,
+    Speed,
+    Haze,
     Levels,
 }
 #[derive(Component, Copy, Clone)]
@@ -50,7 +55,7 @@ pub enum Choice {
 }
 
 impl Choice {
-    pub fn change(self, w: &mut World, lod: &mut LodSettings) {
+    pub fn change(self, w: &mut World, lod: &mut LodSettings, seconds: f32) {
         let p = &mut w.profile;
         match self {
             Self::Close => {}
@@ -80,6 +85,16 @@ impl Choice {
                     Temperature => p.temperature = (p.temperature + 0.05 * d).clamp(-1., 1.),
                     Moisture => p.moisture = (p.moisture + 0.05 * d).clamp(-1., 1.),
                     Density => p.density = (p.density + 0.1 * d).clamp(0., 3.),
+                    Wind => {
+                        p.weather
+                            .set_rates(seconds, p.weather.speed, p.weather.wind + 0.25 * d)
+                    }
+                    Speed => {
+                        p.weather
+                            .set_rates(seconds, p.weather.speed + 0.25 * d, p.weather.wind)
+                    }
+                    Storms => p.weather.storms = (p.weather.storms + 0.1 * d).clamp(0., 2.),
+                    Haze => p.weather.haze = (p.weather.haze + 0.1 * d).clamp(0., 3.),
                     Clouds => p.clouds = (p.clouds + 0.1 * d).clamp(0., 2.),
                     Levels => lod.levels = lod.levels.saturating_add_signed(step as i8).min(10),
                     Sky => {}
@@ -103,6 +118,10 @@ impl Setting {
             Self::Moisture => format!("{:+.2}", p.moisture),
             Self::Density => format!("{:.2}", p.density),
             Self::Clouds => format!("{:.2}", p.clouds),
+            Self::Wind => format!("{:+.2}", p.weather.wind),
+            Self::Speed => format!("{:.2}x", p.weather.speed),
+            Self::Storms => format!("{:.1}", p.weather.storms),
+            Self::Haze => format!("{:.1}", p.weather.haze),
             Self::Levels => {
                 if lod.levels == 0 {
                     "Off".into()
@@ -171,7 +190,7 @@ pub fn setup(mut c: Commands) {
                 padding: UiRect::all(px(16)),
                 display: Display::None,
                 flex_direction: FlexDirection::Column,
-                row_gap: px(7),
+                row_gap: px(5),
                 border_radius: BorderRadius::all(px(12)),
                 ..default()
             },
@@ -207,9 +226,15 @@ pub fn setup(mut c: Commands) {
                 ("Moisture", Moisture),
             ][..],
         ),
+        ("ATMOSPHERE", &[("Density", Density), ("Haze", Haze)][..]),
         (
-            "ATMOSPHERE",
-            &[("Density", Density), ("Clouds", Clouds)][..],
+            "WEATHER",
+            &[
+                ("Clouds", Clouds),
+                ("Wind", Wind),
+                ("Storms", Storms),
+                ("Speed", Speed),
+            ][..],
         ),
         ("DETAIL", &[("Geometry", Levels)][..]),
     ] {
@@ -265,7 +290,7 @@ pub fn update<W: Editable>(
                     break;
                 }
                 let mut world = target.world();
-                choice.change(&mut world, &mut lod);
+                choice.change(&mut world, &mut lod, target.seconds());
                 if world != target.world() {
                     target.apply(world);
                 }

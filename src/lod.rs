@@ -336,6 +336,66 @@ mod tests {
         assert_eq!(p.len() + ix.len() / 3, edges.len() + 2);
     }
     #[test]
+    fn approaching_a_scaled_moon_refines_and_departing_restores_the_same_handle() {
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, TerrainLodPlugin))
+            .init_resource::<Assets<Mesh>>();
+        let world = World::default();
+        let base = app
+            .world_mut()
+            .resource_mut::<Assets<Mesh>>()
+            .add(world.mesh(Body::Moon, 16));
+        let center = Vec3::new(17., -3., 5.);
+        let body = app
+            .world_mut()
+            .spawn((
+                Mesh3d(base.clone()),
+                InheritedVisibility::VISIBLE,
+                GlobalTransform::from(
+                    Transform::from_translation(center).with_scale(Vec3::splat(0.25)),
+                ),
+                TerrainLod::new(base.clone(), world, Body::Moon),
+            ))
+            .id();
+        let far = GlobalTransform::from_translation(center + Vec3::Z);
+        let eye = app.world_mut().spawn((Camera3d::default(), far)).id();
+        app.update();
+        let state = |app: &App| {
+            let lod = app.world().get::<TerrainLod>(body).unwrap();
+            let handle = app.world().get::<Mesh3d>(body).unwrap();
+            (
+                handle.0.id() == base.id(),
+                lod.extra_vertices,
+                lod.pending(),
+            )
+        };
+        assert_eq!(state(&app), (true, 0, false));
+        app.world_mut()
+            .entity_mut(eye)
+            .insert(GlobalTransform::from_translation(center + Vec3::Z * 0.26));
+        app.update();
+        assert!(state(&app).2);
+        let start = std::time::Instant::now();
+        while state(&app).2 {
+            assert!(start.elapsed().as_secs() < 30);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            app.update();
+        }
+        let (original, n, _) = state(&app);
+        assert!(!original && n > 0);
+        app.world_mut().entity_mut(eye).insert(far);
+        app.update();
+        assert_eq!(state(&app), (true, 0, false));
+        assert!(
+            app.world()
+                .get::<TerrainLod>(body)
+                .unwrap()
+                .source
+                .is_none()
+        );
+    }
+
+    #[test]
     fn transitions_and_budget_cuts_keep_a_closed_globe() {
         let world = crate::Preset::Fungal.world(73);
         let base = world.mesh(Body::Planet, 31);

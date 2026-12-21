@@ -199,8 +199,23 @@ fn planet(p: vec3f, n: vec3f, eye: vec3f, data: vec2f, range: f32) -> vec3f {
     let cover = clouds(normalize(p+0.012*eye))*smoothstep(0.02,0.11,range);
     var color = base*(vec3f(0.008,0.014,0.028)+1.44*light)+vec3f(1.0,0.91,0.76)*reflection;
     color *= 1.0-0.58*shade;
-    let breakers=(1.0-smoothstep(0.0,0.00038,abs(data.x)))*smoothstep(0.03,0.35,fine.w+wave.x);
-    color+=vec3f(0.45,0.58,0.61)*breakers*light*zoom;
+    if range<0.36 && land<1.0 && env.style.x!=3.0 {
+        // Cross swells in sphere-local space. Use the same phase to light
+        // the flanks and scatter foam along the crest of each wave.
+        let t = weather.x;
+        let wind = dot(p,vec3f(0.26,0.87,-0.42));
+        let crosswind = dot(p,vec3f(-0.83,0.37,0.35));
+        let a = wind*6720.0 + 8.0*noise(p*550.0) - 1.2*t;
+        let b = (wind+0.53*crosswind)*14800.0 + 4.0*noise(p*1630.0) - 2.0*t;
+        let crest = sin(a)+0.69*sin(b)+0.73*wave.x;
+        let face = 0.17*cos(a)+0.11*cos(b)+0.25*wave.y;
+        let whitecap = smoothstep(1.5,1.92,crest)*smoothstep(0.39,0.74,noise(p*3030.0));
+        let wash = 1.0-smoothstep(0.0,0.00053,abs(data.x));
+        let foam = whitecap*0.52+wash*smoothstep(-0.6,0.84,crest+wave.z);
+        let tide = zoom*(1.0-land)*(1.0-polar);
+        color*=max(0.4,1.0+tide*face);
+        color+=tide*light*(vec3f(0.63,0.78,0.82)*foam+env.sky.rgb*0.19*max(0.0,face));
+    }
     // Molten channels and bioluminescent forest margins remain visible at night.
     if env.style.x==3.0 {
         let crust = smoothstep(-0.22,0.21,region+fine.w*0.32);

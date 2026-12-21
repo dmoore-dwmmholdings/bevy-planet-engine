@@ -18,10 +18,46 @@ The first build compiles Bevy. Each executable embeds its shader and generates i
 
 | Launch from the repository root | What opens |
 | --- | --- |
-| `cargo run --locked -p cinematic` | A looping one-minute tour with six camera moves and no interface |
+| `cargo run --locked -p cinematic` | A 70-second loop with seven camera moves, including an alien planet |
 | `cargo run --locked -p sandbox` | Orbit Workshop, an interactive solar system |
-| `cargo run --locked` | The original planet and moon viewer with altitude and tilt controls |
+| `cargo run --locked` | Planet and moon viewer with a live generator, altitude and tilt controls |
 | `cargo run --locked --example minimal` | A [small host game](examples/minimal.rs) using the plugin |
+
+## Design a planet
+
+Press **G** in the viewer or Orbit Workshop. Pick a starting world, then change its terrain and biome palette independently. Choosing another starting world resets the surface, sea, climate and sky while preserving the seed and crater count. Click a swatch for a different atmosphere. The readout gives the exact sRGB hex value.
+
+![Fungal planet with the interactive generator open](docs/editor.png)
+
+| Starting world | Terrain | Surface character |
+| --- | --- | --- |
+| Temperate | Continents | Coastal shelves, dry belts, forests and snowy ranges |
+| Desert | Dunes | Wind-aligned dunes and mesas |
+| Frozen | Glaciers | Fractured ice and polar seas |
+| Volcanic | Calderas | Cratered cones, emissive lava and dark crust |
+| Fungal | Spires | Purple highlands and luminous turquoise patches |
+| Lagoon | Islands | Shallow reefs and green archipelagos |
+
+| Desert | Frozen | Volcanic | Lagoon |
+| --- | --- | --- | --- |
+| [![Dunes](docs/desert.png)](docs/desert.png) | [![Ice](docs/frozen.png)](docs/frozen.png) | [![Lava](docs/volcanic.png)](docs/volcanic.png) | [![Reefs](docs/lagoon.png)](docs/lagoon.png) |
+
+Temperature moves the snow line. Moisture changes the balance between dry ground, grass and forest. The shader blends biomes using local moisture, latitude, altitude and slope. Forest canopies and fungal growth are surface patterns. There are no individual plants or trees.
+
+For a repeatable combination, pass the preset first and overrides afterward. This example grows fungal biomes on islands under a mint sky.
+
+```sh
+cargo run --locked -- --planet --editor --preset fungal --terrain islands --sky 39FFD3 --moisture 0.3 --clouds 0.2
+```
+
+| Viewer flags | Values |
+| --- | --- |
+| `--preset`, `--palette` | Any starting world in the table |
+| `--terrain` | Any terrain in the table |
+| `--relief`, `--frequency`, `--roughness` | 0.1–2, 0.35–3.5, 0–2. Higher frequency makes land features smaller. |
+| `--temperature`, `--moisture` | −1 to 1 |
+| `--sky`, `--density`, `--clouds` | RRGGBB, 0–3, 0–2 |
+| `--lod` | 0–10 geometry refinement levels, default 8 |
 
 ## Add to a game
 
@@ -52,7 +88,22 @@ fn add_worlds(app: &mut App) {
 }
 ```
 
-The constructors take a seed, nominal radius and mass. The body root owns the transform. The plugin puts meshes on children and updates light direction and texture coordinates as the root moves or rotates. Editing `CelestialBody` regenerates the visual children synchronously. Use `.with_resolution(64)` for smaller or more numerous objects. Spawn a custom star with `CelestialBody::new(BodyKind::Sun(Star { seed: 7, kelvin: 8200.0, activity: 0.7 }), 1.2, 120.0)`.
+The constructors take a seed, nominal radius and mass. The body root owns the transform. The plugin puts meshes on children and updates light direction and texture coordinates as the root moves or rotates. Shape edits rebuild the base mesh synchronously in the plugin. Planet palette, climate and atmosphere edits keep the existing mesh. Use `.with_resolution(64)` for smaller or more numerous objects. Spawn a custom star with `CelestialBody::new(BodyKind::Sun(Star { seed: 7, kelvin: 8200.0, activity: 0.7 }), 1.2, 120.0)`.
+
+### Customize a body
+
+```rust
+use bevy_planet_engine::{BodyKind, CelestialBody, Preset, Terrain};
+
+let mut world = Preset::Fungal.world(42);
+world.profile.terrain = Terrain::Islands;
+world.profile.sky = 0x39ffd3;
+world.profile.moisture = 0.3;
+world.profile.clouds = 0.2;
+let body = CelestialBody::new(BodyKind::Planet(world), 1.0, 1.0);
+```
+
+Spawn `body` as above. Existing code that lists all `World` fields must add `profile: Default::default()` or use `..World::default()`.
 
 ### Physics options
 
@@ -85,9 +136,9 @@ The [cinematic project](demos/cinematic) starts automatically. Space pauses, and
 
 ## Orbit Workshop
 
-![Orbit Workshop with an ocean world ready for placement](docs/workshop.png)
+![Inspecting a planet with both panels open](docs/workshop.png)
 
-1. Select a planet or rocky moon. Change seed, sea level or crater count, and radius. Use **Tab** to inspect the preview and return to the system.
+1. Select a planet or rocky moon. Change seed, sea level or crater count, and radius. Use **G** to edit a planet. Press **Tab** to inspect it, drag to rotate and scroll to approach the surface. Press **Tab** again to return to the system. Launch with the current settings or start directly in Inspect with `cargo run --locked -p sandbox -- --editor`.
 2. Click or drag in the system to set a position, or adjust distance and angle. Mint marks the preview. Red means the new orbit would overlap an existing orbital band.
 3. Press **Enter** to launch with a tangential velocity. The preview stays outside gravity until placement. Adjust settings or click a new orbit to prepare another body.
 4. **Space** pauses, **comma / period** change speed, **S** changes star temperature and seed, and **Backspace** removes the last orbiting body. The two starting examples can both be removed.
@@ -100,6 +151,7 @@ The [sandbox](demos/sandbox) uses a fixed sun. Planets and rocky bodies attract 
 
 | Input | Action |
 | --- | --- |
+| G | Toggle the planet generator |
 | 1 / 2 / 3 | Frame the pair, the planet or the moon. Press again to reset the camera. |
 | Left drag / wheel | Orbit / zoom. Zooming through the pair view focuses the planet. Select 3 to approach the moon. |
 | Right drag vertically | Tilt from a downward view toward the horizon |
@@ -123,7 +175,7 @@ cargo run --locked -- --planet --altitude 0.009 --yaw -36 --tilt 83 --clear --ca
 | --- | --- |
 | [![Moon close-up](docs/moon.png)](docs/moon.png) | [![Cloudless planet](docs/planet.png)](docs/planet.png) |
 
-`--capture` opens a graphics window, freezes motion, hides the overlay, saves a PNG after 90 frames and exits. Use an existing output directory. To explore interactively, omit `--capture FILE.png`. Use `--still` or `--no-hud` independently.
+`--capture` opens a graphics window, freezes motion, hides the overlay, keeps the generator visible if requested with `--editor`, saves a PNG after 90 frames with no pending refinement and exits. Use an existing output directory. To explore interactively, omit `--capture FILE.png`. Use `--still` or `--no-hud` independently.
 
 Seeds are unsigned 32-bit integers. The viewer accepts 0–10,000 impacts and a sea level from −0.02 to 0.02 in units of radius. Defaults are seed 42, 1,600 impacts and sea level 0.002.
 
@@ -143,7 +195,29 @@ Both are indexed Bevy meshes of nominal radius 1. The subdivision argument contr
 - UV0 carries signed elevation and moisture on the planet, or elevation and albedo on the moon. The mesh clips submerged terrain to sea level while retaining its depth for the ocean shader.
 - The shader combines projected normal maps, latitude, elevation and moisture with directional lighting. It adds ocean highlights, cloud shadows, atmospheric limb glow, a procedural star field and HDR bloom.
 
-The viewer targets a minimum altitude of 0.009 body radii above the sampled surface. It slows camera movement and adds finer shading at close range. Mesh resolution stays fixed, so steep ridges can show facets. Relief and distances are exaggerated, and plate boundaries, atmosphere and weather are visual approximations.
+## Detail from orbit to the surface
+
+The viewer and workshop inspection camera can descend to 0.009 radii above the sampled surface. The same mountain pass on seed 2048 appears below. Both shots use identical surface shading and camera settings.
+
+| Base mesh · `--lod 0` | Automatic detail · 85,275 extra vertices |
+| --- | --- |
+| [![Base mountain silhouette](docs/coarse.png)](docs/coarse.png) | [![Refined ridgeline](docs/ridge.png)](docs/ridge.png) |
+
+```sh
+cargo run --locked -- --planet --seed 2048 --altitude 0.022 --yaw -40 --tilt 72 --clear --capture ridge.png
+```
+
+`PlanetPlugin` installs terrain refinement for planets and moons. At orbital distances it uses the original mesh. Within 1.58 radii of the center, the nearest active 3D camera drives progressively finer rings around the point below it. Each ring splits shared edges, samples the same terrain as the physics API and blends new vertices into the surrounding mesh. Zooming out restores the original mesh. The shader independently fades in finer triplanar textures, layers of exposed rock, ice cracks, wave crests and dune ripples.
+
+Set the global budget through a resource. The vertex cap applies to each body. Refinement ends at the last complete ring that fits.
+
+```rust
+use bevy_planet_engine::LodSettings;
+
+app.insert_resource(LodSettings { levels: 8, max_extra_vertices: 160_000 });
+```
+
+Each body keeps one refinement job in flight. Fast camera movement can briefly leave the previous mesh visible. Low budgets can leave angular ridges. The nearest active camera gets priority in multi-camera scenes. The plugin leaves colliders unchanged. Terrain relief, atmospheric scattering and weather are visual approximations.
 
 ## Verify
 
@@ -153,7 +227,7 @@ cargo clippy --workspace --locked --all-targets -- -D warnings
 cargo test --workspace --locked
 ```
 
-Tests exercise mesh geometry, deterministic generation, camera clearance, controls, background regeneration, gravity, launch, pause and undo. Use the capture commands above to check GPU rendering separately.
+Tests exercise terrain families, closed edges, refinement budgets, mesh restoration, deterministic generation, camera clearance, controls, background regeneration, gravity, launch, pause and undo. Use the capture commands above to check GPU rendering separately.
 
 ## Design references
 

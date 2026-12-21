@@ -306,6 +306,37 @@ mod tests {
     use super::*;
     use bevy::mesh::VertexAttributeValues;
     #[test]
+    fn terrain_types_are_distinct_and_material_edits_preserve_relief() {
+        let sample = |world: World| {
+            let s = world.sampler(Body::Planet);
+            sites(120, 260)
+                .into_iter()
+                .map(|p| s.sample(p))
+                .collect::<Vec<_>>()
+        };
+        let mut shapes = vec![];
+        for terrain in Terrain::ALL {
+            let mut w = World::default();
+            w.profile.terrain = terrain;
+            let values = sample(w);
+            assert!(values.iter().all(|v| v.is_finite()));
+            assert!(!shapes.contains(&values));
+            let mut tinted = w;
+            tinted.profile.sky = 0x00ffbc;
+            tinted.profile.density = 2.0;
+            tinted.profile.palette = crate::Preset::Fungal;
+            tinted.profile.temperature = 0.14;
+            tinted.profile.moisture = -0.2;
+            assert!(w.same_landscape(&tinted));
+            assert_eq!(values, sample(tinted));
+            tinted.profile.frequency += 0.2;
+            assert!(!w.same_landscape(&tinted));
+            assert_ne!(values, sample(tinted));
+            shapes.push(values);
+        }
+    }
+
+    #[test]
     fn crater_has_floor_rim_and_finite_extent() {
         let c = Impact {
             center: Vec3::X,

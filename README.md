@@ -64,14 +64,15 @@ cargo run --locked -- --planet --editor --preset fungal --terrain islands --sky 
 
 ## Explore water
 
-Press **R** in the viewer to find a large sunlit river. Scroll toward a bend to see the current. Press **2** to return to orbit. In the planet view the overlay reports the tide and wave at the point directly below the camera. These are predictions for an open water surface even when the camera is over land.
+Press **R** in the viewer to find a large sunlit river. Scroll toward a bend to see the current, or start directly over it with `--river --altitude 0.009`. Press **2** to return to orbit. In the planet view the overlay reports the tide and wave at the point directly below the camera. These are predictions for an open water surface even when the camera is over land.
 
-| River network | Wind waves and coastal foam |
+| River current and banks | Wind waves and coastal foam |
 | --- | --- |
-| [![River bends and tributaries](docs/channels.png)](docs/channels.png) | [![Wind waves](docs/water-coast.png)](docs/water-coast.png) |
+| [![A river bend with shallow banks](docs/channels.png)](docs/channels.png) | [![Wind waves](docs/water-coast.png)](docs/water-coast.png) |
 
 ```sh
-cargo run --locked -- --river --clear
+cargo run --locked -- --river --clear --altitude 0.009
+cargo run --locked -- --planet --altitude 0.009 --yaw -15 --tilt 72 --time 36
 cargo run --locked -- --planet --yaw -36 --tilt 83 --altitude 0.009 --sea-wind 16 --clear
 ```
 

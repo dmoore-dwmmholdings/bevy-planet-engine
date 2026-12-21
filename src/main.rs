@@ -575,7 +575,12 @@ fn river_camera(
     v.yaw = point.x.atan2(point.z);
     v.pitch = -point.y.asin();
     v.tilt = 0.;
-    v.zoom = 0.068 / 2.22;
+    // Preserve a closer --altitude when capturing the river from the CLI.
+    v.zoom = if keys.just_pressed(KeyCode::KeyR) {
+        0.068 / 2.22
+    } else {
+        v.zoom.min(0.068 / 2.22)
+    };
     println!(
         "River at {:.3} degrees yaw, {:.3} degrees pitch, {:.2} m3/s",
         v.yaw.to_degrees(),

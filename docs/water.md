@@ -42,7 +42,7 @@ A fixed 92,162-vertex icosphere samples the same terrain function as the visible
 
 A reach of length L and speed v stores volume S with residence time τ = L/v. For incoming rate I during one step, the solution is S′ = S exp(−Δt/τ) + I τ (1 − exp(−Δt/τ)). Outflow volume equals old storage plus input minus new storage. The solver transfers it to the downstream neighbor or counts it at the ocean boundary. Base runoff depends on moisture. The [storm field](weather.md) adds rainfall that varies in space and time.
 
-The demo routes 75 hydrological seconds per quarter second of playback so runoff responds within a play session. A backward seek or jump over 60 seconds restarts from steady base flow with up to 60 seconds of replay. The visual current moves downstream at the local modeled speed. Channel widths are stylized for readability. Routing follows the depression-filled drainage graph. Fine terrain can rise across a rendered channel. The renderer shades water onto the ground and does not excavate beds, model lake volumes, flood adjacent land or feed the outflow back into mean sea level.
+The demo routes 75 hydrological seconds per quarter second of playback so runoff responds within a play session. A backward seek or jump over 60 seconds restarts from steady base flow with up to 60 seconds of replay. The shader accumulates travel time along the rounded channel centerline, starting at the mouth. Adding elapsed time to that coordinate carries surface detail downstream at the local modeled speed, even where adjacent reaches differ in speed. The two sides of a junction agree on arrival time. Source channels taper upstream and widen toward the receiving channel. Wet banks, shallow margins and ripples vary with local width, speed and bed texture. Channel widths are stylized for readability. Routing follows the depression-filled drainage graph. Fine terrain can rise across a rendered channel. The renderer shades water onto the ground and does not excavate beds, model lake volumes, flood adjacent land or feed the outflow back into mean sea level.
 
 ```rust
 use bevy_planet_engine::{RiverNetwork, World};
@@ -66,8 +66,8 @@ cargo run --locked -- --planet --altitude 0.009 --yaw -15 --tilt 72 --time 36 --
 For the same coastline with a calm surface, add `--sea-wind 0`. To compare foam coverage, try `--sea-wind 16`.
 
 ```sh
-cargo run --locked -- --river --clear --time 0 --capture river.png
-cargo run --locked -- --river --clear --time 2 --capture later.png
+cargo run --locked -- --river --clear --altitude 0.009 --time 0 --capture river.png
+cargo run --locked -- --river --clear --altitude 0.009 --time 2 --capture later.png
 cargo run --locked -- --planet --yaw -36 --tilt 83 --altitude 0.009 --sea-wind 0 --tides 5 --time 0 --clear --capture coast.png
 cargo run --locked -- --planet --yaw -36 --tilt 83 --altitude 0.009 --sea-wind 0 --tides 5 --time 60 --clear --capture later-coast.png
 ```

@@ -8,12 +8,20 @@ use bevy::{
 
 const SIDE: usize = 32;
 const GRID: usize = SIDE * SIDE * SIDE;
+const STEPS: u8 = 5;
+
+struct Slot {
+    offset: usize,
+    reach: usize,
+    step: u8,
+    source: bool,
+}
 
 struct Channels {
     network: RiverNetwork,
     data: Vec<Vec4>,
     // Each segment may overlap multiple bins. Cache its packet offsets.
-    slots: Vec<(usize, usize)>,
+    slots: Vec<Slot>,
     tick: Option<i64>,
     radius: f32,
     runoff: f32,
@@ -36,7 +44,9 @@ impl Channels {
                 source[k] = false;
             }
         }
-        let mut distance = vec![0.; reaches.len()];
+        // The current's texture coordinate is travel time to the mouth.
+        // Store it per unit radius so rescaling only changes the shader scale.
+        let mut travel = vec![0.; reaches.len()];
         for (i, r) in reaches.iter().enumerate() {
             let a = if source[i] {
                 r.start
@@ -45,37 +55,43 @@ impl Channels {
             };
             let b = r.end;
             let c = r.downstream.map_or(b, |k| b.lerp(reaches[k].end, 0.5));
-            let mut remaining = r.downstream.map_or(0., |k| distance[k]);
+            let mut remaining = r.downstream.map_or(0., |k| travel[k]);
             let mut tail = c.normalize();
-            for n in (0..5).rev() {
-                let t = n as f32 / 5.;
+            for n in (0..STEPS).rev() {
+                let t = n as f32 / STEPS as f32;
                 let head = a.lerp(b, t).lerp(b.lerp(c, t), t).normalize();
                 let lo = cell(head.min(tail) - 0.005);
                 let hi = cell(head.max(tail) + 0.005);
-                remaining += head.distance(tail);
+                let time = head.distance(tail) / r.speed_m_s;
+                let flow = Vec4::new(r.speed_m_s, remaining, 0., 0.);
+                remaining += time;
                 for z in lo.z..=hi.z {
                     for y in lo.y..=hi.y {
                         for x in lo.x..=hi.x {
                             bins[x as usize + SIDE * (y as usize + SIDE * z as usize)]
-                                .push((i, head, tail, remaining));
+                                .push((i, head, tail, flow, n));
                         }
                     }
                 }
                 tail = head;
             }
-            distance[i] = remaining;
+            travel[i] = remaining;
         }
         let mut data = vec![Vec4::ZERO; 1 + GRID];
         data[0].x = SIDE as f32;
         let mut slots = Vec::new();
         for (i, bin) in bins.iter().enumerate() {
             let start = data.len();
-            for &(j, a, b, distance) in bin {
-                let r = &network.reaches()[j];
-                slots.push((data.len(), j));
+            for &(j, a, b, flow, step) in bin {
+                slots.push(Slot {
+                    offset: data.len(),
+                    reach: j,
+                    step,
+                    source: source[j],
+                });
                 data.push(a.extend(0.));
-                data.push(b.extend(distance));
-                data.push(Vec4::new(r.speed_m_s, 0., 0., 0.));
+                data.push(b.extend(0.));
+                data.push(flow);
             }
             data[i + 1] = Vec4::new(start as f32, data.len() as f32, 0., 0.);
         }
@@ -108,11 +124,21 @@ impl Channels {
                 .step(world, &world.weather(t as f32 * 0.25), 75.);
         }
         self.tick = Some(tick);
-        for &(offset, i) in &self.slots {
-            let r = &self.network.reaches()[i];
-            let q = r.discharge_m3_s as f32;
-            self.data[offset].w = (5.5 * q.sqrt() / self.radius).min(0.0016);
-            self.data[offset + 2].y = q;
+        let reaches = self.network.reaches();
+        let radius = self.radius.clamp(20_000., 20_000_000.);
+        let width =
+            |i: usize| (5.5 * (reaches[i].discharge_m3_s as f32).sqrt() / radius).min(0.0016);
+        for slot in &self.slots {
+            let i = slot.reach;
+            let start = width(i);
+            let end = reaches[i].downstream.map_or(start, width);
+            let at = |step: u8| {
+                let t = step as f32 / STEPS as f32;
+                let taper = if slot.source { (t * 3.).min(1.) } else { 1. };
+                taper * start.lerp(end, t * t * (3. - 2. * t))
+            };
+            self.data[slot.offset].w = at(slot.step);
+            self.data[slot.offset + 1].w = at(slot.step + 1);
         }
         true
     }
@@ -196,5 +222,45 @@ fn route(
             }
             surface.rivers = id.clone();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn river_packets_share_width_and_travel_time_at_junctions() {
+        let world = World::default();
+        let mut channels = Channels::new(world);
+        channels.advance(world, 1.);
+        let reaches = channels.network.reaches();
+        let mut heads = vec![None; reaches.len()];
+        for slot in &channels.slots {
+            if slot.step == 0 {
+                let a = channels.data[slot.offset];
+                let b = channels.data[slot.offset + 1];
+                let flow = channels.data[slot.offset + 2];
+                let time = flow.y + a.truncate().distance(b.truncate()) / flow.x;
+                heads[slot.reach] = Some((a, time));
+                if slot.source {
+                    assert_eq!(a.w, 0.);
+                }
+            }
+        }
+        let mut joins = 0;
+        for slot in &channels.slots {
+            if slot.step == STEPS - 1
+                && let Some(i) = reaches[slot.reach].downstream
+            {
+                let (head, time) = heads[i].unwrap();
+                let tail = channels.data[slot.offset + 1];
+                assert!(head.distance(tail) < 1e-6);
+                assert_eq!(head.w, tail.w);
+                assert_eq!(channels.data[slot.offset + 2].y, time);
+                joins += 1;
+            }
+        }
+        assert!(joins > 100);
     }
 }

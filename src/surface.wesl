@@ -479,10 +479,10 @@ fn ocean_color(p:vec3f,eye:vec3f,waves:Swell,depth:f32,pixel:f32,range:f32)->vec
 }
 
 // Packet zero stores grid resolution. Each bin contains a contiguous range
-// of (head + width, outlet + cumulative length, flow) triples.
+// of (two endpoints with half-widths, speed + travel time) triples.
 @group(constants::MATERIAL_BIND_GROUP) @binding(11) var<storage,read> channels:array<vec4f>;
 
-fn stream(p:vec3f,range:f32,light:f32,land_color:vec3f)->vec3f {
+fn stream(p:vec3f,eye:vec3f,range:f32,pixel_width:f32,light:f32,land_color:vec3f)->vec3f {
     if channels[0].x==0.0 || sea.scale.z<=0.0 || range>1.5 {return land_color;}
     let side=u32(channels[0].x);
     let cell=min(vec3u((p+1.0)*(0.5*f32(side))),vec3u(side-1u));
@@ -490,41 +490,69 @@ fn stream(p:vec3f,range:f32,light:f32,land_color:vec3f)->vec3f {
     if bin.x==bin.y {return land_color;}
     let curve=vec3f(noise(p*275.0),noise(p*236.0+2.0),noise(p*200.0+7.0))-0.5;
     let q=normalize(p+curve*0.0015);
-    let bank=0.79+0.34*noise(p*650.0)+0.12*noise(p*2850.0);
-    let pixel=max(0.000005,range*0.00087);
+    let pixel=max(0.000002,pixel_width);
+    let scour=field(p*1138.0);
+    let bank=0.56+0.48*noise(p*734.0)+0.31*noise(p*2452.0)+0.16*noise(p*8192.0)
+        +0.36*(scour.r-0.5)+0.21*(noise(p*28921.0)-0.5);
     var best=0.005;
     var half_width=0.0;
-    var downstream=0.0;
+    var arrival=0.0;
     var velocity=0.0;
     var tangent=vec3f(0.0);
+    var lateral=0.0;
     for(var i=u32(bin.x);i<u32(bin.y);i+=3u){
         let a=channels[i];
         let b=channels[i+1u];
         let edge=b.xyz-a.xyz;
-        let t=clamp(dot(q-a.xyz,edge)/dot(edge,edge),0.0,1.0);
-        let d=distance(q,normalize(a.xyz+edge*t))-a.w*bank;
+        let t=clamp(dot(q-a.xyz,edge)/max(1e-12,dot(edge,edge)),0.0,1.0);
+        let center=normalize(a.xyz+edge*t);
+        let width=mix(a.w,b.w,t)*bank;
+        let d=distance(q,center)-width;
         if d<best {
             best=d;
-            half_width=a.w;
-            downstream=(b.w-t*length(edge))*sea.scale.x;
-            velocity=channels[i+2u].x;
+            half_width=width;
+            let flow=channels[i+2u];
+            velocity=flow.x;
+            arrival=(flow.y+(1.0-t)*length(edge)/velocity)*sea.scale.x;
             tangent=normalize(edge);
+            lateral=dot(q-center,cross(center,tangent))*sea.scale.x;
         }
     }
-    if best>pixel+0.00014 || half_width<=0.000001 {return land_color;}
-    let phase=downstream+weather.x*velocity;
-    let eddy=noise(q*sea.scale.x*0.043);
-    let side_m=dot(q,cross(p,tangent))*sea.scale.x;
-    let wake=noise((q*sea.scale.x-tangent*weather.x*velocity)*0.17);
-    let ripple=sin(phase*0.39+7.8*wake+side_m*0.23+6.4*eddy);
-    let foam=smoothstep(0.54,1.0,ripple)*smoothstep(0.53,0.88,wake)*smoothstep(0.25,0.77,eddy)*min(1.0,velocity*0.42);
-    let wet=mix(land_color,land_color*0.44,0.72*(1.0-smoothstep(0.0,pixel+0.00009,best)));
-    let bank_distance=saturate(-best/max(0.000001,half_width));
-    let water=mix(env.colors[1].rgb,env.colors[0].rgb,0.36+0.49*bank_distance)+env.sky.rgb*0.088;
-    let detail_fade=1.0-smoothstep(0.014,0.13,range);
-    let glimmer=water*(1.0+detail_fade*(0.23*ripple+0.50*(wake-0.5)))+vec3f(foam*detail_fade);
-    let mask=(1.0-smoothstep(-pixel,pixel,best))*min(1.0,half_width/pixel);
-    return mix(land_color,mix(wet,glimmer*(0.05+light),mask),1.0-smoothstep(0.52,1.5,range));
+    let margin=min(0.00032,0.65*half_width+0.000038);
+    if best>pixel+margin || half_width<=0.000001 {return land_color;}
+    let center_weight=saturate(-best/half_width);
+    let detail_fade=1.0-smoothstep(3.0,17.0,pixel*sea.scale.x);
+    let bed=field(q*sea.scale.x*0.0041);
+    let gravel=noise(q*sea.scale.x*0.15);
+    let rock=0.64*bed.g+0.36*gravel;
+    let edge_cover=1.0-smoothstep(-pixel,margin+pixel,best);
+    let sediment=smoothstep(0.25,0.73,0.45*rock+0.55*scour.g);
+    let bar=(1.0-smoothstep(0.0,margin*(0.2+0.82*sediment),best))*sediment;
+    let stones=mix(env.colors[6].rgb,env.colors[2].rgb,gravel*sediment);
+    let bank_color=mix(land_color*(0.25+0.45*rock),stones*(0.03+light),bar);
+    let wet=mix(land_color,bank_color,edge_cover);
+
+    // Arrival time is continuous across changes in speed. Offsetting it
+    // by the clock advects eddies downstream, while bank detail stays fixed.
+    let current=vec3f((arrival+weather.x)*0.13,lateral*0.115,bed.r*2.4+0.49*scour.g);
+    let eddy=noise(current+2.0*bed.g);
+    let riffle=noise(current.yzx*2.81+1.4*eddy);
+    let rough=0.10+0.68*smoothstep(0.8,3.8,velocity);
+    let across=cross(p,tangent);
+    let normal=normalize(p+detail_fade*rough*((eddy-0.5)*tangent+(riffle-0.5)*across));
+    let shallows=mix(env.colors[2].rgb*0.42,env.colors[1].rgb*0.57,rock);
+    let pool=mix(env.colors[0].rgb,env.colors[1].rgb,0.17+0.17*bed.r);
+    let deep=smoothstep(0.0,0.73,center_weight+0.19*(bed.g-0.5));
+    let diffuse=mix(light,saturate(dot(normal,sun_layer.xyz)),0.62);
+    let body=mix(shallows,pool,deep)*(0.04+diffuse)*(0.54+0.88*rock);
+
+    let reflection=water_light(p,normal,eye,body,0.084+0.11*rough,detail_fade);
+    let white=smoothstep(0.62,0.91,0.54*eddy+0.46*riffle);
+    let foam=rough*white*detail_fade*smoothstep(0.27,0.72,rock);
+    let glimmer=reflection*(1.0+detail_fade*0.38*(eddy-0.5))+vec3f(0.83,0.91,0.95)*foam*light;
+    let fringe=pixel+min(0.000041,0.13*half_width);
+    let mask=(1.0-smoothstep(-fringe,fringe,best))*min(1.0,half_width/pixel);
+    return mix(land_color,mix(wet,glimmer,mask),1.0-smoothstep(0.52,1.5,range));
 }
 
 fn planet(p: vec3f, n: vec3f, eye: vec3f, data: vec2f, range: f32, angular_pixel:f32) -> vec3f {
@@ -540,7 +568,7 @@ fn planet(p: vec3f, n: vec3f, eye: vec3f, data: vec2f, range: f32, angular_pixel
         waves=swell(p,pixel,eye/max(0.04,abs(dot(p,eye))));
         level=(tide_m(p)+waves.height)/sea.scale.x;
     }
-    let elevation=data.x-level+fine.w*mix(0.00085,0.000016,zoom);
+    let elevation=data.x-level+fine.w*mix(0.00085,0.000012,1.0-(1.0-zoom)*(1.0-zoom));
     let region = fractal(p*18.0 + weather.z)-0.5;
     let wet = data.y + fine.w*0.14 + region*0.38 + env.climate.y;
     let latitude = abs(p.y) + fine.w*0.035;
@@ -605,7 +633,7 @@ fn planet(p: vec3f, n: vec3f, eye: vec3f, data: vec2f, range: f32, angular_pixel
     }
     color=mix(color,env.colors[7].rgb*lighting,polar);
     if land>0.0 && env.style.x!=3.0 {
-        color=mix(color,stream(p,range,light,color),land*(1.0-polar));
+        color=mix(color,stream(p,eye,range,angular_pixel*range,light,color),land*(1.0-polar));
     }
     color*=mix(vec3f(1.0),sun_transmission(q),day);
     if weather.y*forecast.state.w>0.0 && nl>0.0 && length(q)<1.041 {

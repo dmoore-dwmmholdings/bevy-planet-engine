@@ -1,6 +1,6 @@
 # Bevy Planet Engine
 
-Seeded planets, moons and stars for Bevy 0.20. Includes a reusable plugin, an interactive viewer, a hands-free cinematic tour and a solar-system sandbox. Inspired by Sebastian Lague’s [Coding Adventure on procedural moons and planets](https://www.youtube.com/watch?v=lctXaT9pxA0).
+Seeded side-view landscapes, planets, moons and stars for Bevy 0.20. Includes a reusable plugin, an interactive viewer, a hands-free cinematic tour and a solar-system sandbox. Inspired by Sebastian Lague’s [Coding Adventure on procedural moons and planets](https://www.youtube.com/watch?v=lctXaT9pxA0).
 
 ![Seed 42 with clouds, sunlit ocean shelves, mountain ranges and a cratered moon](docs/system.png)
 
@@ -21,7 +21,14 @@ The first build compiles Bevy. Each executable embeds its shader and generates i
 | `cargo run --locked -p cinematic` | A 70-second loop with seven camera moves, including an alien planet |
 | `cargo run --locked -p sandbox` | Orbit Workshop, an interactive solar system |
 | `cargo run --locked` | Planet and moon viewer with a live generator, altitude and tilt controls |
+| `cargo run --locked --example landscape` | A [2D side-scrolling landscape](docs/landscape.md) with an animated atmosphere |
 | `cargo run --locked --example minimal` | A [small host game](examples/minimal.rs) using the plugin |
+
+## Build a 2D world
+
+![Side-view terrain and atmosphere in Bevy](docs/landscape.png)
+
+Add `Landscape2dPlugin` to a Bevy game and put `Landscape2d::new(Preset::Temperate.world(42))` on its `Camera2d`. The [integration guide](docs/landscape.md) covers collision geometry, atmosphere controls and the host clock. In the [demo](examples/landscape.rs), use **WASD** to move, **− / +** to zoom, **1–6** to switch worlds and **G** to show a sprite on the sampled ground.
 
 ## Design a planet
 

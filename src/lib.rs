@@ -1,6 +1,8 @@
 //! Deterministic spherical and side-view terrain for Bevy.
 mod landscape;
+mod landscape_render;
 pub use landscape::{Ground2d, Landscape2d};
+pub use landscape_render::Landscape2dPlugin;
 pub mod lod;
 mod weather;
 pub use weather::{Conditions, WeatherFrame, WeatherSettings};

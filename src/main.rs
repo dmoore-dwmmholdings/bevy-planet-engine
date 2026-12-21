@@ -7,7 +7,9 @@ use bevy::{
     tasks::{AsyncComputeTaskPool, Task, futures::check_ready},
 };
 use bevy_planet_engine::material::{Surface, atmosphere_mesh, rock_map};
-use bevy_planet_engine::{Body, Preset, SurfaceSampler, World};
+use bevy_planet_engine::{
+    Body, LodSettings, Preset, SurfaceSampler, TerrainLod, TerrainLodPlugin, World,
+};
 
 const MOON: Vec3 = Vec3::new(1.86, 0.46, -0.47);
 const RADIUS: f32 = 0.355;
@@ -28,6 +30,7 @@ struct Viewer {
     pitch: f32,
     tilt: f32,
     zoom: f32,
+    levels: u8,
     sun: f32,
     time: f32,
     clouds: bool,
@@ -44,6 +47,7 @@ impl Default for Viewer {
             pitch: 0.0,
             tilt: 0.0,
             zoom: 1.0,
+            levels: 8,
             sun: -0.95,
             time: 0.0,
             clouds: true,
@@ -99,6 +103,12 @@ impl Viewer {
                     }
                 }
                 "--seed" => v.world.seed = value().parse().expect("expected a u32 seed"),
+                "--lod" => {
+                    v.levels = value()
+                        .parse::<u8>()
+                        .expect("expected levels 0 to 10")
+                        .min(10)
+                }
                 "--sea" => {
                     v.world.sea_level = value()
                         .parse::<f32>()
@@ -147,7 +157,7 @@ impl Viewer {
                         "Generation: --preset temperate|desert|frozen|volcanic|fungal|lagoon, then --palette NAME --sky RRGGBB --density N --clouds N --temperature N --moisture N --relief N --frequency N --roughness N"
                     );
                     println!(
-                        "bevy-planet-engine [--seed N] [--sea LEVEL] [--impacts N] [--planet|--moon] [--altitude RADII] [--yaw DEGREES] [--tilt DEGREES] [--clear] [--still] [--no-hud] [--capture FILE.png]"
+                        "bevy-planet-engine [--seed N] [--sea LEVEL] [--impacts N] [--lod 0..10] [--planet|--moon] [--altitude RADII] [--yaw DEGREES] [--tilt DEGREES] [--clear] [--still] [--no-hud] [--capture FILE.png]"
                     );
                     std::process::exit(0);
                 }
@@ -207,18 +217,23 @@ enum Layer {
 
 fn main() -> AppExit {
     let mut app = App::new();
-    app.insert_resource(Viewer::from_args())
-        .add_plugins(DefaultPlugins.set(WindowPlugin {
-            primary_window: Some(Window {
-                title: "Bevy Planet Engine".into(),
-                resolution: (1440, 900).into(),
-                ..default()
-            }),
+    let viewer = Viewer::from_args();
+    app.insert_resource(LodSettings {
+        levels: viewer.levels,
+        ..default()
+    })
+    .insert_resource(viewer)
+    .add_plugins(DefaultPlugins.set(WindowPlugin {
+        primary_window: Some(Window {
+            title: "Bevy Planet Engine".into(),
+            resolution: (1440, 900).into(),
             ..default()
-        }));
+        }),
+        ..default()
+    }));
     // The material plugin starts loading its shader as soon as it is added.
     bevy::asset::embedded_asset!(&mut app, "surface.wesl");
-    app.add_plugins(MaterialPlugin::<Surface>::default())
+    app.add_plugins((MaterialPlugin::<Surface>::default(), TerrainLodPlugin))
         .add_systems(Startup, setup)
         .add_systems(
             Update,
@@ -282,12 +297,24 @@ fn setup(
             climate: v.world.profile.into(),
             blend: layer == Layer::Air,
         });
-        commands.spawn((
+        let base = meshes.add(mesh);
+        let mut entity = commands.spawn((
             layer,
-            Mesh3d(meshes.add(mesh)),
+            Mesh3d(base.clone()),
             MeshMaterial3d(material),
             Transform::from_translation(center).with_scale(Vec3::splat(radius)),
         ));
+        if matches!(layer, Layer::Planet | Layer::Moon) {
+            entity.insert(TerrainLod::new(
+                base,
+                v.world,
+                if layer == Layer::Moon {
+                    Body::Moon
+                } else {
+                    Body::Planet
+                },
+            ));
+        }
     }
     for top in [true, false] {
         commands.spawn((
@@ -382,10 +409,11 @@ struct Generation {
 // Keep one build in flight. If several inputs arrive while it runs, skip
 // the stale result and build just the most recent selection next.
 fn regenerate(
+    mut commands: Commands,
     v: Res<Viewer>,
     mut generation: ResMut<Generation>,
     mut meshes: ResMut<Assets<Mesh>>,
-    mut layers: Query<(&Layer, &mut Mesh3d)>,
+    mut layers: Query<(Entity, &Layer, &mut Mesh3d)>,
 ) {
     if let Some(task) = &mut generation.task {
         let Some((world, planet, moon)) = check_ready(task) else {
@@ -395,16 +423,16 @@ fn regenerate(
         if v.world.same_landscape(&world) && v.world.impacts == world.impacts {
             let planet = meshes.add(planet);
             let moon = moon.map(|m| meshes.add(m));
-            for (layer, mut handle) in &mut layers {
-                match layer {
-                    Layer::Planet => handle.0 = planet.clone(),
-                    Layer::Moon => {
-                        if let Some(new) = &moon {
-                            handle.0 = new.clone();
-                        }
-                    }
-                    _ => {}
-                }
+            for (entity, layer, mut handle) in &mut layers {
+                let (base, body) = match layer {
+                    Layer::Planet => (&planet, Body::Planet),
+                    Layer::Moon if moon.is_some() => (moon.as_ref().unwrap(), Body::Moon),
+                    _ => continue,
+                };
+                handle.0 = base.clone();
+                commands
+                    .entity(entity)
+                    .insert(TerrainLod::new(base.clone(), world, body));
             }
             generation.displayed = world;
         }
@@ -415,6 +443,7 @@ fn regenerate(
         generation.displayed = world;
     } else {
         let new_moon = world.seed != generation.displayed.seed
+            || world.profile.roughness != generation.displayed.profile.roughness
             || world.impacts != generation.displayed.impacts;
         generation.task = Some(AsyncComputeTaskPool::get().spawn(async move {
             let planet = world.mesh(Body::Planet, SUBDIVISIONS);
@@ -512,10 +541,23 @@ fn update_hud(
     }
 }
 
-fn capture(mut commands: Commands, v: Res<Viewer>, mut frames: Local<u32>) {
+fn capture(
+    mut commands: Commands,
+    v: Res<Viewer>,
+    mut frames: Local<u32>,
+    lod: Query<&TerrainLod>,
+) {
     if let Some(path) = &v.capture {
+        if lod.iter().any(TerrainLod::pending) {
+            *frames = 0;
+            return;
+        }
         *frames += 1;
         if *frames == 90 {
+            println!(
+                "Refined vertices: {}",
+                lod.iter().map(|l| l.extra_vertices).sum::<usize>()
+            );
             let path = path.clone();
             commands.spawn(Screenshot::primary_window()).observe(
                 move |frame: On<ScreenshotCaptured>, mut exit: MessageWriter<AppExit>| {

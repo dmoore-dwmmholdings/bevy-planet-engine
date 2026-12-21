@@ -204,11 +204,37 @@ pub struct SurfaceSampler {
     moon: Option<Moon>,
 }
 impl SurfaceSampler {
-    fn sample(&self, p: Vec3) -> Vec2 {
-        match &self.moon {
+    pub(crate) fn sample(&self, p: Vec3) -> Vec2 {
+        let mut result = match &self.moon {
             Some(m) => m.sample(p),
             None => planet(p, &self.world, &self.plates),
+        };
+        // Short wavelengths are visible as actual geometry as the mesh refines.
+        let amount = self.world.profile.roughness.clamp(0.0, 2.0);
+        if amount > 0. && (self.moon.is_some() || result.x > 0.) {
+            let seed = self.world.seed ^ 0x6728;
+            let grit = fbm(p * 165.0, seed, 7);
+            let relief = if self.moon.is_some() {
+                grit * 0.00065
+            } else {
+                let fine = match self.world.profile.terrain {
+                    Terrain::Dunes => {
+                        let phase = 1100.0 * (p.x * 0.81 + p.z * 0.33 + p.y * 0.44)
+                            + noise(p * 32.0, seed) * 15.0;
+                        0.00034 * phase.sin() + grit * 0.00045
+                    }
+                    Terrain::Glaciers => {
+                        -0.0012 * (1.0 - ramp(0.0, 0.11, grit.abs())) + 0.00055 * grit
+                    }
+                    Terrain::Calderas => 0.0022 * grit,
+                    Terrain::Spires => 0.0030 * grit.abs(),
+                    _ => 0.0014 * grit,
+                };
+                fine * ramp(0.0, 0.002, result.x)
+            };
+            result.x += relief * amount;
         }
+        result
     }
 
     /// Visible surface radius in units of the body's mean radius, including water.

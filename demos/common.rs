@@ -75,10 +75,19 @@ fn tick(
     sky.seconds = playback.time;
     sky.animate = false;
 }
-fn capture(mut commands: Commands, playback: Res<Playback>, mut frame: Local<u32>) {
+fn capture(
+    mut commands: Commands,
+    playback: Res<Playback>,
+    mut frame: Local<u32>,
+    lod: Query<&bevy_planet_engine::TerrainLod>,
+) {
     let Some(path) = &playback.capture else {
         return;
     };
+    if lod.iter().any(|l| l.pending()) {
+        *frame = 0;
+        return;
+    }
     *frame += 1;
     if *frame == 90 {
         let path = path.clone();

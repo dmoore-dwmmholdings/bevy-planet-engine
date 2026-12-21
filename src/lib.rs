@@ -1,5 +1,7 @@
 //! Deterministic spherical terrain for Bevy.
+pub mod lod;
 mod noise;
+pub use lod::{LodSettings, TerrainLod, TerrainLodPlugin};
 mod profile;
 pub use profile::{Preset, Profile, Terrain};
 mod terrain;

@@ -95,26 +95,49 @@ fn close_detail(p: vec3f, n: vec3f, range: f32) -> vec4f {
         v += (1.0-smoothstep(0.01,0.13,range))*0.64*detail(p*89.0,n);
         v += (1.0-smoothstep(0.006,0.04,range))*0.35*detail(p*323.0,n);
     }
+    if range < 0.25 {
+        v += (1.0-smoothstep(0.04,0.25,range))*0.66*detail(p*73.0,n);
+        v += (1.0-smoothstep(0.013,0.105,range))*0.91*detail(p*295.0,n);
+        v += (1.0-smoothstep(0.005,0.038,range))*0.82*detail(p*1190.0,n);
+        v += (1.0-smoothstep(0.003,0.014,range))*0.52*detail(p*4750.0,n);
+    }
     return v;
 }
 
+// Sample strata in displaced coordinates. Along steep walls, layers stay
+// aligned with height while fine mottling follows the actual rock face.
+fn outcrop(q: vec3f, height: f32, grain: f32) -> f32 {
+    let wear = fractal(q*320.0);
+    let beds = height*12700.0 + 32.0*noise(q*29.0) + 4.0*wear + 1.8*grain;
+    let cracks = 1.0-smoothstep(0.01,0.11,abs(noise(q*850.0+wear)-0.5));
+    let strata = sin(beds)+0.47*sin(beds*2.7);
+    return clamp(0.48+wear+0.37*grain+0.14*strata-0.32*cracks,0.24,1.8);
+}
+
 fn moon(p: vec3f, n: vec3f, eye: vec3f, albedo: f32, range: f32) -> vec3f {
-    let fine = detail(p*1.7,n)+0.44*detail(p*6.7,n)+close_detail(p,n,range);
-    let normal = normalize(n+fine.xyz*0.19);
+    let zoom=1.0-smoothstep(0.02,0.32,range);
+    let fine = detail(p*1.7,n)+0.44*detail(p*6.7,n)+env.climate.w*close_detail(p,n,range);
+    let normal = normalize(n+fine.xyz*(0.19+0.28*zoom));
     let incidence = max(dot(normal,sun_layer.xyz),0.0);
     let facing = max(dot(normal,eye),0.0);
     let horizon = smoothstep(-0.08,0.09,dot(p,sun_layer.xyz));
     let diffuse = incidence/(0.23+incidence+facing);
-    let tone = clamp(albedo+fine.w*0.115,0.09,1.0);
+    var tone = clamp(albedo+fine.w*(0.115+0.16*zoom),0.09,1.0);
+    if range<0.32 {
+        let dust = granules(p*3300.0+fine.w*0.24);
+        tone *= mix(1.0,0.81+0.28*dust,zoom);
+    }
     let regolith = mix(vec3f(0.095,0.098,0.109),vec3f(0.84,0.78,0.72),tone*tone);
     return regolith*(vec3f(0.024,0.033,0.056)+1.85*diffuse*horizon);
 }
 
 fn planet(p: vec3f, n: vec3f, eye: vec3f, data: vec2f, range: f32) -> vec3f {
     let sun = sun_layer.xyz;
-    let fine = detail(p*1.1,n)+0.45*detail(p*4.8,n)+env.climate.w*close_detail(p,n,range);
+    let q = p*(1.0+max(0.0,data.x));
+    let zoom=1.0-smoothstep(0.03,0.36,range);
+    let fine = detail(p*1.1,n)+0.45*detail(p*4.8,n)+env.climate.w*close_detail(q,n,range);
     let slope = 1.0-clamp(dot(n,p),0.0,1.0);
-    let elevation = data.x + fine.w*0.00085;
+    let elevation = data.x + fine.w*mix(0.00085,0.00015,zoom);
     let region = fractal(p*18.0 + weather.z)-0.5;
     let wet = data.y + fine.w*0.14 + region*0.38 + env.climate.y;
     let latitude = abs(p.y) + fine.w*0.035;
@@ -125,10 +148,10 @@ fn planet(p: vec3f, n: vec3f, eye: vec3f, data: vec2f, range: f32) -> vec3f {
     let snow = 1.0-smoothstep(-0.08,0.19,cold);
     let flow = vec3f(weather.x*0.008,0.0,0.0);
     let wave = detail(p*1.9+flow,p).xyz+detail(p*2.9-flow,p).xyz+close_detail(p+0.013*flow,p,range).xyz;
-    let normal = normalize(mix(p+0.048*wave,n+0.29*fine.xyz,land));
+    let normal = normalize(mix(p+(0.048+0.082*zoom)*wave,n+(0.29+0.27*zoom)*fine.xyz,land));
     let nl = dot(p,sun);
     let day = smoothstep(-0.09,0.08,nl);
-    let light = max(0.0,dot(normal,sun))*day;
+    let light = (max(0.0,dot(normal,sun))+0.10*zoom*max(0.0,nl))*day;
     let facing = max(dot(eye,p),0.0);
 
     let arid = env.colors[3].rgb;
@@ -144,7 +167,27 @@ fn planet(p: vec3f, n: vec3f, eye: vec3f, data: vec2f, range: f32) -> vec3f {
     let cliff = smoothstep(0.006,0.016,elevation+slope*0.045);
     soil = mix(soil,env.colors[6].rgb,cliff);
     soil = mix(soil,env.colors[7].rgb,snow);
-    soil *= max(0.2,1.0+fine.w*0.52);
+    soil *= max(0.2,1.0+fine.w*0.46);
+    var veins = 0.0;
+    if range<0.36 && land>0.0 {
+        let grain = noise(q*2740.0+weather.z)-0.5;
+        let stone = outcrop(q,data.x,grain);
+        let crowns = granules(q*1540.0+grain*0.41);
+        let trees = (0.46+0.81*crowns+0.32*grain)*mix(0.7,1.24,noise(q*432.0));
+        let rock = max(cliff,smoothstep(0.012,0.12,slope));
+        var local = mix(1.0+grain*0.62,trees,canopy);
+        local = mix(local,stone,rock);
+        let fissure = 1.0-smoothstep(0.0,0.21,granules(q*210.0+fine.w*0.13));
+        let frost = (1.0-fissure*0.42+grain*0.31);
+        local = mix(local,frost,snow*(1.0-0.65*rock));
+        if env.style.y==1.0 {
+            let ripple = sin(dot(q,vec3f(12300.0,4290.0,5060.0))+noise(q*630.0)*5.0);
+            local = mix(local,1.0+ripple*0.21+grain*0.4,1.0-rock);
+        }
+        if env.style.x==3.0 {veins=fissure*smoothstep(0.44,0.69,noise(q*187.0))*zoom;}
+        if env.style.x==4.0 {veins=pow(crowns,4.0)*smoothstep(0.65,0.92,noise(q*1300.0))*canopy*zoom;}
+        soil*=max(0.18,mix(1.0,local,zoom*env.climate.w));
+    }
 
     let shelf = exp(min(0.0,elevation)*690.0);
     let ocean = mix(env.colors[0].rgb,env.colors[1].rgb,shelf);
@@ -156,13 +199,17 @@ fn planet(p: vec3f, n: vec3f, eye: vec3f, data: vec2f, range: f32) -> vec3f {
     let cover = clouds(normalize(p+0.012*eye))*smoothstep(0.02,0.11,range);
     var color = base*(vec3f(0.008,0.014,0.028)+1.44*light)+vec3f(1.0,0.91,0.76)*reflection;
     color *= 1.0-0.58*shade;
+    let breakers=(1.0-smoothstep(0.0,0.00038,abs(data.x)))*smoothstep(0.03,0.35,fine.w+wave.x);
+    color+=vec3f(0.45,0.58,0.61)*breakers*light*zoom;
     // Molten channels and bioluminescent forest margins remain visible at night.
     if env.style.x==3.0 {
         let crust = smoothstep(-0.22,0.21,region+fine.w*0.32);
         color += vec3f(2.1,0.26,0.018)*(1.0-land)*(0.22+1.2*crust+shelf);
+        color += vec3f(2.75,0.24,0.01)*veins;
     }
     if env.style.x==4.0 {
         color += vec3f(0.22,0.93,0.82)*smoothstep(0.18,0.44,region+fine.w*0.17)*canopy*land*(1.0-day*0.88);
+        color += vec3f(0.025,1.35,0.85)*veins;
     }
     let air = env.sky.rgb;
     color = mix(color,(vec3f(1.18)+air*0.22)*(0.012+max(0.0,nl)),cover);

@@ -43,11 +43,14 @@ struct Parts(Vec<Entity>, CelestialBody);
 impl Plugin for PlanetPlugin {
     fn build(&self, app: &mut App) {
         bevy::asset::embedded_asset!(app, "surface.wesl");
-        app.add_plugins(MaterialPlugin::<Surface>::default())
-            .init_resource::<SkySettings>()
-            .add_systems(PreStartup, prepare)
-            .add_systems(Update, (remove_visuals, build_visuals, build_sky).chain())
-            .add_systems(PostUpdate, illuminate.after(TransformSystems::Propagate));
+        app.add_plugins((
+            MaterialPlugin::<Surface>::default(),
+            crate::TerrainLodPlugin,
+        ))
+        .init_resource::<SkySettings>()
+        .add_systems(PreStartup, prepare)
+        .add_systems(Update, (remove_visuals, build_visuals, build_sky).chain())
+        .add_systems(PostUpdate, illuminate.after(TransformSystems::Propagate));
     }
 }
 fn prepare(
@@ -125,16 +128,22 @@ fn build_visuals(
         }
         let mut parts = Vec::new();
         let mut add = |layer, mesh: Handle<Mesh>, scale: f32| {
-            parts.push(
-                commands
-                    .spawn((
-                        ChildOf(id),
-                        Mesh3d(mesh),
-                        MeshMaterial3d(materials.add(surface(&shared, layer))),
-                        Transform::from_scale(Vec3::splat(body.radius * scale)),
-                    ))
-                    .id(),
-            );
+            let mut visual = commands.spawn((
+                ChildOf(id),
+                Mesh3d(mesh.clone()),
+                MeshMaterial3d(materials.add(surface(&shared, layer))),
+                Transform::from_scale(Vec3::splat(body.radius * scale)),
+            ));
+            match body.kind {
+                BodyKind::Planet(world) if layer == 0.0 => {
+                    visual.insert(crate::TerrainLod::new(mesh, world, Body::Planet));
+                }
+                BodyKind::Moon(world) => {
+                    visual.insert(crate::TerrainLod::new(mesh, world, Body::Moon));
+                }
+                _ => {}
+            }
+            parts.push(visual.id());
         };
         match body.kind {
             BodyKind::Planet(world) => {

@@ -36,9 +36,9 @@ struct Viewer {
     hud: bool,
     capture: Option<String>,
 }
-impl Viewer {
-    fn from_args() -> Self {
-        let mut v = Self {
+impl Default for Viewer {
+    fn default() -> Self {
+        Self {
             world: World::default(),
             focus: Focus::Pair,
             yaw: 0.0,
@@ -50,7 +50,12 @@ impl Viewer {
             moving: true,
             hud: true,
             capture: None,
-        };
+        }
+    }
+}
+impl Viewer {
+    fn from_args() -> Self {
+        let mut v = Self::default();
         let mut args = std::env::args().skip(1);
         while let Some(arg) = args.next() {
             let mut value = || {
@@ -405,7 +410,18 @@ fn capture(mut commands: Commands, v: Res<Viewer>, mut frames: Local<u32>) {
                         .clone()
                         .try_into_dynamic()
                         .map_err(|err| err.to_string())
-                        .and_then(|img| img.into_rgb8().save(&path).map_err(|err| err.to_string()));
+                        .and_then(|img| {
+                            let rgb = img.into_rgb8();
+                            // A failed shader can leave only the clear color and tone-map dither.
+                            let (lo, hi) = rgb
+                                .as_raw()
+                                .iter()
+                                .fold((255u8, 0u8), |(lo, hi), &v| (lo.min(v), hi.max(v)));
+                            if hi - lo < 16 {
+                                return Err("blank frame, check shader startup".to_string());
+                            }
+                            rgb.save(&path).map_err(|err| err.to_string())
+                        });
                     exit.write(match result {
                         Ok(()) => AppExit::Success,
                         Err(err) => {
@@ -416,5 +432,90 @@ fn capture(mut commands: Commands, v: Res<Viewer>, mut frames: Local<u32>) {
                 },
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn keyboard_can_switch_focus_and_recover_the_seed() {
+        let mut app = App::new();
+        app.insert_resource(Viewer::default())
+            .init_resource::<ButtonInput<KeyCode>>()
+            .init_resource::<ButtonInput<MouseButton>>()
+            .init_resource::<AccumulatedMouseMotion>()
+            .init_resource::<AccumulatedMouseScroll>()
+            .init_resource::<Time>()
+            .add_systems(Update, controls);
+        let mut keys = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
+        for key in [
+            KeyCode::Digit3,
+            KeyCode::KeyN,
+            KeyCode::KeyC,
+            KeyCode::Space,
+            KeyCode::BracketRight,
+        ] {
+            keys.press(key);
+        }
+        app.update();
+        let v = app.world().resource::<Viewer>();
+        assert_eq!(v.focus, Focus::Moon);
+        assert_eq!(v.world.seed, 43);
+        assert!(!v.clouds && !v.moving);
+        assert!((v.world.sea_level - 0.004).abs() < 1e-6);
+        assert!(v.camera(1.6).translation.distance(MOON) > RADIUS);
+        let mut keys = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
+        keys.reset_all();
+        for key in [KeyCode::Digit1, KeyCode::KeyP, KeyCode::BracketLeft] {
+            keys.press(key);
+        }
+        app.update();
+        let v = app.world().resource::<Viewer>();
+        assert_eq!(v.focus, Focus::Pair);
+        assert_eq!(v.world, World::default());
+    }
+
+    #[test]
+    fn regeneration_skips_stale_seeds_and_preserves_moon_on_sea_change() {
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins)
+            .init_resource::<Viewer>()
+            .init_resource::<Assets<Mesh>>()
+            .insert_resource(Generation {
+                displayed: World::default(),
+                task: None,
+            })
+            .add_systems(Update, regenerate);
+        let planet = app
+            .world_mut()
+            .spawn((Layer::Planet, Mesh3d::default()))
+            .id();
+        let moon = app.world_mut().spawn((Layer::Moon, Mesh3d::default())).id();
+        app.world_mut().resource_mut::<Viewer>().world.seed = 70;
+        app.update();
+        app.world_mut().resource_mut::<Viewer>().world.seed = 71;
+        let wait = |app: &mut App| {
+            let start = std::time::Instant::now();
+            loop {
+                app.update();
+                let generated = app.world().resource::<Generation>();
+                assert_ne!(generated.displayed.seed, 70);
+                if generated.displayed == app.world().resource::<Viewer>().world {
+                    break;
+                }
+                assert!(start.elapsed().as_secs() < 60, "generation timed out");
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+        };
+        wait(&mut app);
+        let mesh_id = |app: &App, id| app.world().get::<Mesh3d>(id).unwrap().0.id();
+        let (land, rock) = (mesh_id(&app, planet), mesh_id(&app, moon));
+        assert_ne!(land, rock);
+        app.world_mut().resource_mut::<Viewer>().world.sea_level = 0.01;
+        wait(&mut app);
+        assert_ne!(land, mesh_id(&app, planet));
+        assert_eq!(rock, mesh_id(&app, moon));
     }
 }

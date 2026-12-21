@@ -131,6 +131,72 @@ fn moon(p: vec3f, n: vec3f, eye: vec3f, albedo: f32, range: f32) -> vec3f {
     return regolith*(vec3f(0.024,0.033,0.056)+1.85*diffuse*horizon);
 }
 
+// The surface and the transparent sky shell integrate the same medium
+// in local units. Directions point from the camera toward the fragment.
+fn air_density(radius: f32) -> vec2f {
+    let h = max(0.0,radius-1.0);
+    return exp(-h*vec2f(86.0,295.0))*env.sky.w;
+}
+
+fn beta_r() -> vec3f {
+    // RGB extinction at sea level, with the artist's linear sky color.
+    return 0.32 + 9.2*pow(env.sky.rgb,vec3f(1.18));
+}
+
+fn sun_transmission(q: vec3f) -> vec3f {
+    if env.sky.w<=0.0 { return vec3f(1.0); }
+    let r2 = dot(q,q);
+    let b = dot(q,sun_layer.xyz);
+    // Smooth finite solar disc as the ray clears the planet's shadow.
+    let lit = smoothstep(-0.014,0.014,b+sqrt(max(0.0,r2-1.0)));
+    if lit<=0.0 { return vec3f(0.0); }
+    let path = max(0.0,sqrt(max(0.0,b*b+1.1449-r2))-b);
+    // Quadratic spacing resolves the dense air near the ground.
+    var od = vec2f(0.0);
+    for(var i=0; i<5; i++) {
+        let a = f32(i)*0.2;
+        let t = path*(a*a+0.2*a+0.02);
+        let r = sqrt(max(0.0,r2+t*(2.0*b+t)));
+        od += air_density(r)*(0.4*a+0.04);
+    }
+    return lit*exp(-path*(od.x*beta_r()+od.y*5.0));
+}
+
+fn phase_hg(mu: f32, g: f32) -> f32 {
+    return (1.0-g*g)*pow(max(0.01,1.0+g*g-2.0*g*mu),-1.5);
+}
+
+struct Transport {
+    radiance: vec3f,
+    transmission: vec3f,
+}
+
+fn atmosphere(end: vec3f, eye: vec3f, distance_to_eye: f32) -> Transport {
+    var result=Transport(vec3f(0.0),vec3f(1.0));
+    if env.sky.w<=0.0 { return result; }
+    // Stop at the real displaced surface or far side of the air shell.
+    let b=dot(end,eye);
+    let span=min(distance_to_eye,max(0.0,sqrt(max(0.0,b*b+1.1449-dot(end,end)))-b));
+    let start=end+span*eye;
+    let mu=clamp(dot(-eye,sun_layer.xyz),-1.0,1.0);
+    let rayleigh=0.75*(1.0+mu*mu);
+    let mie=phase_hg(mu,0.76);
+    let step_len=span/14.0;
+    for(var i=0; i<14; i++) {
+        let q=start-eye*((f32(i)+0.5)*step_len);
+        let air=air_density(length(q));
+        let molecular=air.x*beta_r();
+        let aerosol=air.y*5.0;
+        let extinction=molecular+aerosol;
+        let sunlight=sun_transmission(q);
+        let source=(molecular*rayleigh+aerosol*0.84*mie)*sunlight;
+        let attenuation=exp(-extinction*step_len);
+        result.radiance+=result.transmission*source*(1.0-attenuation)/max(extinction,vec3f(0.00001));
+        result.transmission*=attenuation;
+    }
+    return result;
+}
+
 fn planet(p: vec3f, n: vec3f, eye: vec3f, data: vec2f, range: f32) -> vec3f {
     let sun = sun_layer.xyz;
     let q = p*(1.0+max(0.0,data.x));
@@ -152,7 +218,6 @@ fn planet(p: vec3f, n: vec3f, eye: vec3f, data: vec2f, range: f32) -> vec3f {
     let nl = dot(p,sun);
     let day = smoothstep(-0.09,0.08,nl);
     let light = (max(0.0,dot(normal,sun))+0.10*zoom*max(0.0,nl))*day;
-    let facing = max(dot(eye,p),0.0);
 
     let arid = env.colors[3].rgb;
     let grass = env.colors[4].rgb;
@@ -192,7 +257,6 @@ fn planet(p: vec3f, n: vec3f, eye: vec3f, data: vec2f, range: f32) -> vec3f {
     let shelf = exp(min(0.0,elevation)*690.0);
     let ocean = mix(env.colors[0].rgb,env.colors[1].rgb,shelf);
     let glint = max(dot(reflect(-sun,normal),eye),0.0);
-    let fresnel = pow(1.0-facing,4.0);
     let reflection = (0.23*pow(glint,36.0)+2.7*pow(glint,360.0))*(1.0-land)*day;
     let base = mix(mix(ocean,soil,land),env.colors[7].rgb,polar);
     let shade = clouds(normalize(p+0.013*sun));
@@ -216,6 +280,7 @@ fn planet(p: vec3f, n: vec3f, eye: vec3f, data: vec2f, range: f32) -> vec3f {
         color*=max(0.4,1.0+tide*face);
         color+=tide*light*(vec3f(0.63,0.78,0.82)*foam+env.sky.rgb*0.19*max(0.0,face));
     }
+    color*=mix(vec3f(1.0),sun_transmission(q),day);
     // Molten channels and bioluminescent forest margins remain visible at night.
     if env.style.x==3.0 {
         let crust = smoothstep(-0.22,0.21,region+fine.w*0.32);
@@ -228,8 +293,7 @@ fn planet(p: vec3f, n: vec3f, eye: vec3f, data: vec2f, range: f32) -> vec3f {
     }
     let air = env.sky.rgb;
     color = mix(color,(vec3f(1.18)+air*0.22)*(0.012+max(0.0,nl)),cover);
-    let haze = air*env.sky.w*(0.023+0.48*fresnel+0.11*pow(1.0-facing,2.0));
-    return color+haze*smoothstep(-0.2,0.52,nl);
+    return color;
 }
 
 // A bounded jittered lattice approximation to Worley's F2 - F1.
@@ -300,21 +364,14 @@ fn fragment(in: VertexOutput) -> @location(0) vec4f {
     if layer>3.5 {return vec4f(photosphere(p,eye),1.0);}
     if layer>2.5 {return vec4f(sky(-eye),1.0);}
     if layer>1.5 {
-        // Integrate the visible segment, clipped to the observer when inside.
-        let observer = local_dir(view.world_position-center_radius.xyz)/center_radius.w;
-        let length_in_air = min(length(offset-observer),max(0.0,-2.0*dot(offset,eye)));
-        let step_size = length_in_air/12.0;
-        var density = 0.0;
-        for (var i=0; i<12; i++) {
-            let sample_pos = offset + eye*((f32(i)+0.5)*step_size);
-            density += exp(-max(0.0,length(sample_pos)-1.0)*94.0)*step_size;
-        }
-        let midpoint = normalize(offset+0.5*length_in_air*eye);
-        let day = smoothstep(-0.25,0.46,dot(midpoint,sun_layer.xyz));
-        let light = mix(vec3f(0.49,0.16,0.06),env.sky.rgb*1.14,day);
-        return vec4f(light,day*(1.0-exp(-4.3*density*env.sky.w)));
+        let air=atmosphere(offset,eye,length(view.world_position-pos)/center_radius.w);
+        let tr=air.transmission;
+        let opacity=clamp(1.0-min(tr.x,min(tr.y,tr.z)),0.0,1.0);
+        // AlphaMode::Blend expects straight color.
+        return vec4f(air.radiance/max(0.00001,opacity),opacity);
     }
     let range = length(view.world_position-pos)/center_radius.w;
     if layer>0.5 {return vec4f(moon(p,n,eye,in.uv.y,range),1.0);}
-    return vec4f(planet(p,n,eye,in.uv,range),1.0);
+    let air=atmosphere(offset,eye,range);
+    return vec4f(air.radiance+air.transmission*planet(p,n,eye,in.uv,range),1.0);
 }

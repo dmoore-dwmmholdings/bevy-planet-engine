@@ -51,7 +51,14 @@ impl FlatChunk {
         .with_inserted_indices(Indices::U32(self.triangles.clone().into_flattened()))
         .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, pos)
         .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, self.normals.clone())
-        .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, self.climate.clone())
+        .with_inserted_attribute(
+            Mesh::ATTRIBUTE_UV_0,
+            if water {
+                self.climate.clone()
+            } else {
+                self.climate.iter().map(|c| [1., c[1]]).collect::<Vec<_>>()
+            },
+        )
     }
     pub fn terrain_mesh(&self) -> Mesh {
         self.mesh(false)
@@ -95,10 +102,10 @@ impl FlatTerrain {
         let q = v + warp * 0.20;
         let land = fbm(q, seed ^ 162, 5);
         let ridge = 1. - fbm(q * 2.18, seed ^ 48, 4).abs().min(1.);
-        let mountains = ridge.powi(3) * (land * 2.2 + 0.16).clamp(0., 1.);
+        let mountains = (0.26 + 0.74 * ridge.powi(2)) * (land * 1.55 + 0.07).clamp(0., 1.);
         let low = land * 93.;
         let h = match p.terrain {
-            Terrain::Continents => low + mountains * 119.,
+            Terrain::Continents => low * 0.78 + mountains * 78.,
             Terrain::Dunes => {
                 let phase = q.x * 45. + q.y * 12. + warp.y * 5.;
                 low * 0.44 + 16. * (0.5 + 0.5 * phase.sin()).powi(2) + mountains * 26.
@@ -112,7 +119,7 @@ impl FlatTerrain {
                 let rim = (1. - ((d - 0.135) * 3.5).abs()).max(0.);
                 low * 0.55 + 115. * rim.powi(2) - 57. * (1. - d * 6.).max(0.) - 24.
             }
-            Terrain::Spires => low * 0.94 + mountains * 53. + ridge.powi(9) * 69. - 14.,
+            Terrain::Spires => low * 0.94 + mountains * 53. + ridge.powi(7) * 48. - 14.,
             Terrain::Islands => low * 0.67 + 29. * fbm(q * 3.7, seed ^ 193, 4) + mountains * 52.,
         };
         let grit = fbm(v * 18., seed ^ 918, 3) * p.roughness.clamp(0., 2.);
@@ -184,6 +191,111 @@ impl FlatTerrain {
             normals,
             climate,
         }
+    }
+}
+
+// Decorative trees are a separate mesh. The collider and the surface query
+// continue to describe the bare ground beneath the forest.
+impl FlatTerrain {
+    pub(crate) fn forest(&self, chunk: &FlatChunk, ground: &mut Mesh) -> Option<Mesh> {
+        use crate::Preset;
+        let p = self.world.profile;
+        if !matches!(p.palette, Preset::Temperate | Preset::Frozen) {
+            return None;
+        }
+        let Some(bevy::mesh::VertexAttributeValues::Float32x2(uvs)) =
+            ground.attribute_mut(Mesh::ATTRIBUTE_UV_0)
+        else {
+            return None;
+        };
+        let mut vertices = Vec::new();
+        let mut normals = Vec::new();
+        let mut data = Vec::new();
+        let mut indices = Vec::new();
+        let n = Self::CELLS as usize;
+        for z in 0..n {
+            for x in 0..n {
+                let i = z * (n + 1) + x;
+                let origin = Vec3::from(chunk.vertices[i]);
+                if origin.y < 4. || origin.y > 83. || chunk.normals[i][1] < 0.81 {
+                    continue;
+                }
+                let key = self.world.seed ^ origin.x.to_bits().rotate_left(17) ^ origin.z.to_bits();
+                let wet = chunk.climate[i][1] + p.moisture;
+                let cover = (wet - 0.26).clamp(0., 0.73) * 0.32 * (self.spacing / 3.).powi(2);
+                if unit(key) > cover {
+                    continue;
+                }
+                let uv = Vec2::new(unit(key ^ 51), unit(key ^ 52));
+                let foot = origin.xz() + uv * self.spacing;
+                let base = Vec3::new(foot.x, self.sample(foot).height - 0.42, foot.y);
+                if base.y < 2. {
+                    continue;
+                }
+                let height = 5. + unit(key ^ 42) * 10.;
+                // Approximate canopy occlusion on the ground. Keep boundary
+                // samples unchanged so neighboring meshes always match.
+                for row in z.saturating_sub(1).max(1)..=(z + 2).min(n - 1) {
+                    for col in x.saturating_sub(1).max(1)..=(x + 2).min(n - 1) {
+                        let slot = row * (n + 1) + col;
+                        let dist = Vec3::from(chunk.vertices[slot]).xz().distance(foot);
+                        let shade = (1. - dist / (0.4 * height)).clamp(0., 1.);
+                        uvs[slot][0] = uvs[slot][0].min(1. - 0.78 * shade);
+                    }
+                }
+                let angle = unit(key ^ 118) * std::f32::consts::TAU;
+                for tier in 0..6 {
+                    let trunk = tier == 0;
+                    let start = if trunk {
+                        0.
+                    } else {
+                        0.08 + tier as f32 * 0.125
+                    };
+                    let size = if trunk {
+                        0.87
+                    } else {
+                        0.44 - tier as f32 * 0.029
+                    };
+                    let width = if trunk {
+                        0.022
+                    } else {
+                        0.215 - tier as f32 * 0.023
+                    };
+                    let first = vertices.len() as u32;
+                    let sides = 7u32;
+                    let top = base + Vec3::Y * (height * (start + size));
+                    vertices.push(top.to_array());
+                    normals.push(Vec3::Y.to_array());
+                    data.push([1., if trunk { -1. } else { unit(key ^ 25) }]);
+                    for j in 0..sides {
+                        let a = angle
+                            + tier as f32 * 0.76
+                            + std::f32::consts::TAU * j as f32 / sides as f32;
+                        let dir = Vec3::new(a.cos(), 0., a.sin());
+                        let jitter = unit(key ^ (tier * 97 + j));
+                        let radius = width * (0.70 + 0.63 * jitter);
+                        let y = start + if trunk { 0. } else { (jitter - 0.5) * 0.096 };
+                        vertices.push((base + height * (dir * radius + Vec3::Y * y)).to_array());
+                        normals.push((dir + Vec3::Y * 0.37).normalize().to_array());
+                        data.push([0., if trunk { -1. } else { unit(key ^ 25) }]);
+                        indices.extend([first, first + 1 + (j + 1) % sides, first + 1 + j]);
+                    }
+                }
+            }
+        }
+        if vertices.is_empty() {
+            return None;
+        }
+        Some(
+            Mesh::new(
+                PrimitiveTopology::TriangleList,
+                RenderAssetUsages::RENDER_WORLD,
+            )
+            .with_inserted_indices(Indices::U32(indices))
+            .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, vertices)
+            .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, normals)
+            .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, data),
+        )
     }
 }
 

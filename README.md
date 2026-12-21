@@ -1,6 +1,6 @@
 # Bevy Planet Engine
 
-Seeded side-view landscapes, planets, moons and stars for Bevy 0.20. Includes a reusable plugin, an interactive viewer, a hands-free cinematic tour and a solar-system sandbox. Inspired by Sebastian Lague’s [Coding Adventure on procedural moons and planets](https://www.youtube.com/watch?v=lctXaT9pxA0).
+Seeded flat worlds, side-view landscapes, planets, moons and stars for Bevy 0.20. Includes a reusable plugin, an interactive viewer, a hands-free cinematic tour and a solar-system sandbox. Inspired by Sebastian Lague’s [Coding Adventure on procedural moons and planets](https://www.youtube.com/watch?v=lctXaT9pxA0).
 
 ![Seed 42 with clouds, sunlit ocean shelves, mountain ranges and a cratered moon](docs/system.png)
 
@@ -21,8 +21,23 @@ The first build compiles Bevy. Each executable embeds its shader and generates i
 | `cargo run --locked -p cinematic` | A 70-second loop with seven camera moves, including an alien planet |
 | `cargo run --locked -p sandbox` | Orbit Workshop, an interactive solar system |
 | `cargo run --locked` | Planet and moon viewer with a live generator, altitude and tilt controls |
+| `cargo run --locked --example flat` | A [flat 3D game world](docs/flat.md) with streaming terrain and a standalone sky option |
 | `cargo run --locked --example landscape` | A [2D side-scrolling landscape](docs/landscape.md) with an animated atmosphere |
 | `cargo run --locked --example minimal` | A [small host game](examples/minimal.rs) using the plugin |
+
+## Build a flat 3D game world
+
+![A temperate coastline on an XZ terrain grid](docs/flat.png)
+
+Use `FlatTerrainPlugin` and attach `FlatWorld::default()` to your perspective `Camera3d`. Chunks load around the camera. Your game can sample heights and normals, build triangle colliders, or use the atmosphere alone by setting `radius` to zero. See the [integration guide](docs/flat.md) and [playable example](examples/flat.rs).
+
+```sh
+cargo run --locked --example flat
+cargo run --locked --example flat -- --preset lagoon --height 69 --pitch -12
+cargo run --locked --example flat -- --sky-only --pitch 22
+```
+
+Use **WASD** to move, **right drag** or **arrow keys** to look around, **Q / E** for altitude and **F** to follow the ground. Keys **1–6** change worlds.
 
 ## Build a 2D world
 

@@ -13,7 +13,7 @@ pub enum Body {
     Moon,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct World {
     pub seed: u32,
     /// Sea level as a fraction of planet radius.
@@ -98,8 +98,8 @@ impl Moon {
             let phi = TAU * unit(id ^ 0xc781c);
             let r = (1.0 - y * y).sqrt();
             let center = Vec3::new(r * phi.cos(), y, r * phi.sin());
-            let radius = 0.009 + 0.15 * unit(id ^ 0x5204).powi(12);
-            let depth = radius * (0.17 + 0.12 * unit(id ^ 0x7421));
+            let radius = 0.011 + 0.14 * unit(id ^ 0x5204).powi(8);
+            let depth = radius * (0.22 + 0.14 * unit(id ^ 0x7421));
             let lo = cell(center - radius * 1.55);
             let hi = cell(center + radius * 1.55);
             for z in lo.z..=hi.z {
@@ -119,14 +119,15 @@ impl Moon {
     fn sample(&self, p: Vec3) -> Vec2 {
         let basin = fbm(p * 2.5, self.seed, 5);
         let rough = fbm(p * 24.0, self.seed ^ 321, 5);
-        let mut h = basin * 0.022 + rough * 0.009 * ramp(-0.55, 0.0, basin);
-        let mut albedo = 0.32 + 0.33 * ramp(-0.38, -0.13, basin) + rough * 0.18;
+        let mut h = basin * 0.009 + rough * 0.0018 * ramp(-0.55, 0.0, basin);
+        let mut albedo = 0.32 + 0.28 * ramp(-0.38, -0.13, basin) + rough * 0.075;
         for impact in &self.bins[index(cell(p))] {
             let d = p.distance(impact.center) / impact.radius;
             if d < 1.55 {
                 let height = impact.profile(d);
                 h += height;
-                albedo += height / impact.depth * 0.26;
+                albedo += 0.18 * height / impact.depth
+                    + 0.13 * ramp(0.8, 1.08, d) * (1.0 - ramp(1.08, 1.5, d));
             }
         }
         Vec2::new(h, albedo)
@@ -257,13 +258,10 @@ mod tests {
             assert_ne!(points, pos(&c));
             assert_eq!(points.len(), 10 * 18 * 18 + 2);
             let mut edges = std::collections::HashMap::new();
-            for tri in a
-                .indices()
-                .unwrap()
-                .iter()
-                .collect::<Vec<_>>()
-                .chunks_exact(3)
-            {
+            let indices = a.indices().unwrap().iter().collect::<Vec<_>>();
+            let (triangles, rest) = indices.as_chunks::<3>();
+            assert!(rest.is_empty());
+            for tri in triangles {
                 for i in 0..3 {
                     let (s, t) = (tri[i], tri[(i + 1) % 3]);
                     *edges.entry((s.min(t), s.max(t))).or_insert(0) += 1;

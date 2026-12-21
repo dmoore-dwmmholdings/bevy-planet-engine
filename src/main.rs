@@ -7,7 +7,7 @@ use bevy::{
     tasks::{AsyncComputeTaskPool, Task, futures::check_ready},
 };
 use bevy_planet_engine::material::{Surface, rock_map};
-use bevy_planet_engine::{Body, World};
+use bevy_planet_engine::{Body, SurfaceSampler, World};
 
 const MOON: Vec3 = Vec3::new(1.86, 0.46, -0.47);
 const RADIUS: f32 = 0.355;
@@ -26,6 +26,7 @@ struct Viewer {
     focus: Focus,
     yaw: f32,
     pitch: f32,
+    tilt: f32,
     zoom: f32,
     sun: f32,
     time: f32,
@@ -41,6 +42,7 @@ impl Default for Viewer {
             focus: Focus::Pair,
             yaw: 0.0,
             pitch: 0.0,
+            tilt: 0.0,
             zoom: 1.0,
             sun: -0.95,
             time: 0.0,
@@ -78,6 +80,25 @@ impl Viewer {
                 }
                 "--moon" => v.focus = Focus::Moon,
                 "--planet" => v.focus = Focus::Planet,
+                "--altitude" => {
+                    let height = value()
+                        .parse::<f32>()
+                        .ok()
+                        .filter(|h| (0.009..=8.0).contains(h))
+                        .expect("altitude must be in 0.009..=8 radii");
+                    v.zoom = height / 2.22;
+                    if v.focus == Focus::Pair {
+                        v.focus = Focus::Planet;
+                    }
+                }
+                "--yaw" => v.yaw = value().parse::<f32>().expect("yaw in degrees").to_radians(),
+                "--tilt" => {
+                    v.tilt = value()
+                        .parse::<f32>()
+                        .expect("tilt in degrees")
+                        .clamp(0.0, 85.0)
+                        .to_radians()
+                }
                 "--clear" => v.clouds = false,
                 "--still" => v.moving = false,
                 "--no-hud" => v.hud = false,
@@ -88,7 +109,7 @@ impl Viewer {
                 }
                 "--help" => {
                     println!(
-                        "bevy-planet-engine [--seed N] [--sea LEVEL] [--impacts N] [--planet|--moon] [--clear] [--still] [--no-hud] [--capture FILE.png]"
+                        "bevy-planet-engine [--seed N] [--sea LEVEL] [--impacts N] [--planet|--moon] [--altitude RADII] [--yaw DEGREES] [--tilt DEGREES] [--clear] [--still] [--no-hud] [--capture FILE.png]"
                     );
                     std::process::exit(0);
                 }
@@ -108,7 +129,7 @@ impl Viewer {
             0.0,
         )
     }
-    fn camera(&self, aspect: f32) -> Transform {
+    fn camera(&self, aspect: f32, sampler: Option<&SurfaceSampler>) -> Transform {
         let (center, radius) = match self.focus {
             Focus::Pair => (Vec3::X * 0.46, 1.0),
             Focus::Planet => (Vec3::ZERO, 1.0),
@@ -120,8 +141,21 @@ impl Viewer {
             (1.0 / aspect).max(1.0)
         };
         let offset = Quat::from_euler(EulerRot::YXZ, self.yaw, self.pitch, 0.0) * Vec3::Z;
-        Transform::from_translation(center + offset * 3.22 * radius * self.zoom * fit)
-            .looking_at(center, Vec3::Y)
+        let height = self.zoom * 2.22;
+        let surface = if height < 0.2 {
+            sampler.map_or(1.0, |s| s.radius(Dir3::new(offset).unwrap()))
+        } else {
+            1.0
+        };
+        let distance = if self.focus == Focus::Pair {
+            3.22 * self.zoom * fit
+        } else {
+            surface + height + (fit - 1.0) * 3.22 * self.zoom.min(1.0)
+        };
+        let mut camera = Transform::from_translation(center + offset * distance * radius)
+            .looking_at(center, Vec3::Y);
+        camera.rotate_local_x(self.tilt);
+        camera
     }
 }
 
@@ -164,10 +198,10 @@ fn setup(
 ) {
     commands.spawn((
         Camera3d::default(),
-        v.camera(1.6),
+        v.camera(1.6, None),
         Projection::Perspective(PerspectiveProjection {
             fov: 42.0_f32.to_radians(),
-            near: 0.004,
+            near: 0.0001,
             ..default()
         }),
         Tonemapping::TonyMcMapface,
@@ -247,6 +281,7 @@ fn controls(
             v.zoom = 1.0;
             v.yaw = 0.0;
             v.pitch = 0.0;
+            v.tilt = 0.0;
         }
     }
     if keys.just_pressed(KeyN) {
@@ -273,15 +308,21 @@ fn controls(
     v.sun +=
         (keys.pressed(ArrowRight) as i8 - keys.pressed(ArrowLeft) as i8) as f32 * time.delta_secs();
     if buttons.pressed(MouseButton::Left) {
-        v.yaw -= motion.delta.x * 0.005;
-        v.pitch = (v.pitch - motion.delta.y * 0.005).clamp(-1.54, 1.54);
+        let sensitivity = 0.005 * (v.zoom * 2.5).min(1.0);
+        v.yaw -= motion.delta.x * sensitivity;
+        v.pitch = (v.pitch - motion.delta.y * sensitivity).clamp(-1.54, 1.54);
+    }
+    if buttons.pressed(MouseButton::Right) {
+        v.tilt = (v.tilt - motion.delta.y * 0.006).clamp(0.0, 85.0_f32.to_radians());
     }
     let units = match scroll.unit {
-        MouseScrollUnit::Line => 0.085,
-        MouseScrollUnit::Pixel => 0.001,
+        MouseScrollUnit::Line => 0.155,
+        MouseScrollUnit::Pixel => 0.002,
     };
-    let min_zoom = if v.focus == Focus::Pair { 0.78 } else { 0.34 };
-    v.zoom = (v.zoom * (-scroll.delta.y * units).exp()).clamp(min_zoom, 3.0);
+    v.zoom = (v.zoom * (-scroll.delta.y * units).exp()).clamp(0.009 / 2.22, 8.0 / 2.22);
+    if v.focus == Focus::Pair && v.zoom < 0.79 {
+        v.focus = Focus::Planet;
+    }
 }
 
 #[derive(Resource)]
@@ -333,6 +374,8 @@ fn regenerate(
 
 fn animate(
     mut v: ResMut<Viewer>,
+    generation: Res<Generation>,
+    mut cache: Local<Option<(World, Body, SurfaceSampler)>>,
     time: Res<Time>,
     mut camera: Single<&mut Transform, With<Camera3d>>,
     window: Single<&Window>,
@@ -342,7 +385,22 @@ fn animate(
     if v.moving {
         v.time += time.delta_secs();
     }
-    **camera = v.camera(window.width() / window.height().max(1.0));
+    let body = if v.focus == Focus::Moon {
+        Body::Moon
+    } else {
+        Body::Planet
+    };
+    let world = generation.displayed;
+    if cache
+        .as_ref()
+        .is_none_or(|(w, b, _)| *w != world || *b != body)
+    {
+        *cache = Some((world, body, world.sampler(body)));
+    }
+    **camera = v.camera(
+        window.width() / window.height().max(1.0),
+        cache.as_ref().map(|(_, _, s)| s),
+    );
     for (layer, mut vis) in &mut layers {
         *vis = match (v.focus, layer) {
             (Focus::Planet, Layer::Moon) | (Focus::Moon, Layer::Planet | Layer::Air) => {
@@ -464,7 +522,7 @@ mod tests {
         assert_eq!(v.world.seed, 43);
         assert!(!v.clouds && !v.moving);
         assert!((v.world.sea_level - 0.004).abs() < 1e-6);
-        assert!(v.camera(1.6).translation.distance(MOON) > RADIUS);
+        assert!(v.camera(1.6, None).translation.distance(MOON) > RADIUS);
         let mut keys = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
         keys.reset_all();
         for key in [KeyCode::Digit1, KeyCode::KeyP, KeyCode::BracketLeft] {

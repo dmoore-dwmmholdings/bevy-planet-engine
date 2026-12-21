@@ -80,8 +80,18 @@ fn clouds(p: vec3f) -> f32 {
     return weather.y*smoothstep(0.51,0.75,cover)*smoothstep(0.31,0.59,warp.x);
 }
 
-fn moon(p: vec3f, n: vec3f, eye: vec3f, albedo: f32) -> vec3f {
-    let fine = detail(p*1.7,n)+0.44*detail(p*6.7,n);
+fn close_detail(p: vec3f, n: vec3f, range: f32) -> vec4f {
+    var v = vec4f(0.0);
+    if range < 0.6 {
+        v += (1.0-smoothstep(0.08,0.6,range))*detail(p*17.0,n);
+        v += (1.0-smoothstep(0.01,0.13,range))*0.64*detail(p*89.0,n);
+        v += (1.0-smoothstep(0.006,0.04,range))*0.35*detail(p*323.0,n);
+    }
+    return v;
+}
+
+fn moon(p: vec3f, n: vec3f, eye: vec3f, albedo: f32, range: f32) -> vec3f {
+    let fine = detail(p*1.7,n)+0.44*detail(p*6.7,n)+close_detail(p,n,range);
     let normal = normalize(n+fine.xyz*0.19);
     let incidence = max(dot(normal,sun_layer.xyz),0.0);
     let facing = max(dot(normal,eye),0.0);
@@ -92,9 +102,9 @@ fn moon(p: vec3f, n: vec3f, eye: vec3f, albedo: f32) -> vec3f {
     return regolith*(vec3f(0.024,0.033,0.056)+1.85*diffuse*horizon);
 }
 
-fn planet(p: vec3f, n: vec3f, eye: vec3f, data: vec2f) -> vec3f {
+fn planet(p: vec3f, n: vec3f, eye: vec3f, data: vec2f, range: f32) -> vec3f {
     let sun = sun_layer.xyz;
-    let fine = detail(p*1.1,n)+0.45*detail(p*4.8,n);
+    let fine = detail(p*1.1,n)+0.45*detail(p*4.8,n)+close_detail(p,n,range);
     let slope = 1.0-clamp(dot(n,p),0.0,1.0);
     let elevation = data.x + fine.w*0.00085;
     let wet = data.y + fine.w*0.22;
@@ -103,7 +113,7 @@ fn planet(p: vec3f, n: vec3f, eye: vec3f, data: vec2f) -> vec3f {
     let polar = smoothstep(0.84,0.94,latitude+0.055*data.y);
     let snow = smoothstep(0.013,0.021,elevation+0.018*latitude*latitude-0.02*slope);
     let flow = vec3f(weather.x*0.008,0.0,0.0);
-    let wave = detail(p*1.9+flow,p).xyz+detail(p*2.9-flow,p).xyz;
+    let wave = detail(p*1.9+flow,p).xyz+detail(p*2.9-flow,p).xyz+close_detail(p+0.013*flow,p,range).xyz;
     let normal = normalize(mix(p+0.048*wave,n+0.29*fine.xyz,land));
     let nl = dot(p,sun);
     let day = smoothstep(-0.09,0.08,nl);
@@ -128,7 +138,7 @@ fn planet(p: vec3f, n: vec3f, eye: vec3f, data: vec2f) -> vec3f {
     let reflection = (0.23*pow(glint,36.0)+2.7*pow(glint,360.0))*(1.0-land)*day;
     let base = mix(mix(ocean,soil,land),vec3f(0.79,0.88,0.95),polar);
     let shade = clouds(normalize(p+0.013*sun));
-    let cover = clouds(normalize(p+0.012*eye));
+    let cover = clouds(normalize(p+0.012*eye))*smoothstep(0.02,0.11,range);
     var color = base*(vec3f(0.008,0.014,0.028)+1.44*light)+vec3f(1.0,0.91,0.76)*reflection;
     color *= 1.0-0.58*shade;
     color = mix(color,vec3f(1.29,1.31,1.35)*(0.012+max(0.0,nl)),cover);
@@ -167,14 +177,15 @@ fn photosphere(p: vec3f, eye: vec3f) -> vec3f {
     let q = p*6.0 + weather.z;
     let flow = vec3f(noise(q+t),noise(q.yzx-t),noise(q.zxy+7.0+t));
     let belts = fractal(q*1.45+flow*1.3);
-    let cell = granules(64.0*p+flow*2.3+weather.z);
+    let turbulence = vec3f(noise(p*95.0+t),noise(p.yzx*110.0-t),noise(p.zxy*118.0+t));
+    let cell = granules(88.0*p+flow*2.3+weather.z+0.37*turbulence);
     let hot = fractal(p*42.0 + flow*2.0 + weather.z);
     let spots = smoothstep(0.61,0.74,belts) * (1.0-smoothstep(0.42,0.76,abs(p.y)));
-    let active = clamp(weather.y,0.0,1.0);
+    let activity = clamp(weather.y,0.0,1.0);
     let field = (0.24+cell*0.65+hot*1.28)*(0.52+belts*1.26);
     let mu = clamp(dot(p,eye),0.0,1.0);
     let limb = 1.0-0.47*(1.0-mu)-0.23*(1.0-mu)*(1.0-mu);
-    let radiance = field*limb*(1.0-0.97*pow(spots,1.3)*sqrt(active));
+    let radiance = field*limb*(1.0-0.97*pow(spots,1.3)*sqrt(activity));
     return stellar_tint()*radiance*1.56 + vec3f(1.0,0.72,0.38)*pow(radiance,3.0)*0.12;
 }
 
@@ -210,6 +221,7 @@ fn fragment(in: VertexOutput) -> @location(0) vec4f {
         let light = mix(vec3f(0.49,0.16,0.06),vec3f(0.11,0.46,1.12),day);
         return vec4f(light,day*thickness*smoothstep(0.88,1.0,distance)*0.64);
     }
-    if layer>0.5 {return vec4f(moon(p,n,eye,in.uv.y),1.0);}
-    return vec4f(planet(p,n,eye,in.uv),1.0);
+    let range = length(view.world_position-pos)/center_radius.w;
+    if layer>0.5 {return vec4f(moon(p,n,eye,in.uv.y,range),1.0);}
+    return vec4f(planet(p,n,eye,in.uv,range),1.0);
 }

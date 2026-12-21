@@ -1,3 +1,4 @@
+use crate::detail_tile;
 use bevy::{
     asset::RenderAssetUsages,
     image::{ImageAddressMode, ImageSampler, ImageSamplerDescriptor},
@@ -5,7 +6,6 @@ use bevy::{
     render::render_resource::{AsBindGroup, Extent3d, TextureDimension, TextureFormat},
     shader::ShaderRef,
 };
-use bevy_planet_engine::detail_tile;
 
 #[derive(Asset, TypePath, AsBindGroup, Clone, Debug)]
 pub struct Surface {
@@ -18,6 +18,8 @@ pub struct Surface {
     #[texture(3)]
     #[sampler(4)]
     pub detail: Handle<Image>,
+    #[uniform(5)]
+    pub inverse_rotation: Vec4,
     pub blend: bool,
 }
 impl Material for Surface {

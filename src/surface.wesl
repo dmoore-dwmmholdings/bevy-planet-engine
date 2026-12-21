@@ -5,6 +5,12 @@ import bevy_pbr::render::{forward_io::VertexOutput, mesh_view_bindings::view};
 @group(constants::MATERIAL_BIND_GROUP) @binding(2) var<uniform> weather: vec4f;
 @group(constants::MATERIAL_BIND_GROUP) @binding(3) var rock: texture_2d<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(4) var rock_sampler: sampler;
+@group(constants::MATERIAL_BIND_GROUP) @binding(5) var<uniform> inverse_rotation: vec4f;
+
+fn local_dir(v: vec3f) -> vec3f {
+    let q = inverse_rotation;
+    return v + 2.0 * cross(q.xyz, cross(q.xyz,v) + q.w*v);
+}
 
 fn hash(p: vec3f) -> f32 {
     var q = fract(p * 0.1031);
@@ -130,16 +136,74 @@ fn planet(p: vec3f, n: vec3f, eye: vec3f, data: vec2f) -> vec3f {
     return color+haze*smoothstep(-0.2,0.52,nl);
 }
 
+// A bounded jittered lattice approximation to Worley's F2 - F1.
+// Narrow gaps between nearest neighbours are the cool intergranular lanes.
+fn granules(pos: vec3f) -> f32 {
+    var first = 8.0;
+    var second = 8.0;
+    for (var z = -1; z <= 1; z++) {
+        for (var y = -1; y <= 1; y++) {
+            for (var x = -1; x <= 1; x++) {
+                let cell = floor(pos) + vec3f(f32(x),f32(y),f32(z));
+                let jitter = vec3f(hash(cell),hash(cell+41.0),hash(cell-71.0));
+                let delta = cell + 0.14 + 0.72*jitter - pos;
+                let d = dot(delta,delta);
+                second = min(second,max(first,d));
+                first = min(first,d);
+            }
+        }
+    }
+    return smoothstep(0.0,0.23,sqrt(second)-sqrt(first));
+}
+
+fn stellar_tint() -> vec3f {
+    // Artistic HDR palette, keyed by the star's effective temperature.
+    let warm = mix(vec3f(1.0,0.105,0.022),vec3f(1.0,0.46,0.105),smoothstep(2600.0,5800.0,weather.w));
+    return mix(warm,vec3f(0.38,0.68,1.0),smoothstep(5800.0,11000.0,weather.w));
+}
+
+fn photosphere(p: vec3f, eye: vec3f) -> vec3f {
+    let t = weather.x * 0.11;
+    let q = p*6.0 + weather.z;
+    let flow = vec3f(noise(q+t),noise(q.yzx-t),noise(q.zxy+7.0+t));
+    let belts = fractal(q*1.45+flow*1.3);
+    let cell = granules(64.0*p+flow*2.3+weather.z);
+    let hot = fractal(p*42.0 + flow*2.0 + weather.z);
+    let spots = smoothstep(0.61,0.74,belts) * (1.0-smoothstep(0.42,0.76,abs(p.y)));
+    let active = clamp(weather.y,0.0,1.0);
+    let field = (0.24+cell*0.65+hot*1.28)*(0.52+belts*1.26);
+    let mu = clamp(dot(p,eye),0.0,1.0);
+    let limb = 1.0-0.47*(1.0-mu)-0.23*(1.0-mu)*(1.0-mu);
+    let radiance = field*limb*(1.0-0.97*pow(spots,1.3)*sqrt(active));
+    return stellar_tint()*radiance*1.56 + vec3f(1.0,0.72,0.38)*pow(radiance,3.0)*0.12;
+}
+
+fn corona(offset: vec3f, eye: vec3f) -> vec4f {
+    let nearest = offset - dot(offset,eye)*eye;
+    let r = length(nearest);
+    if r < 0.999 || r > 1.54 {return vec4f(0.0);}
+    let height = r-1.0;
+    let dir = nearest/r;
+    let threads = fractal(dir*36.0 + weather.z + weather.x*0.06 - height*3.0);
+    let plumes = fractal(dir*9.0 + threads*0.74 + weather.z - weather.x*0.035);
+    let intensity = exp(-height*23.0)*0.64 +
+        exp(-height*7.0)*smoothstep(0.38,0.81,plumes)*threads*(0.7+weather.y);
+    return vec4f(stellar_tint()*2.0,clamp(intensity,0.0,1.0)*(1.0-smoothstep(1.34,1.54,r)));
+}
+
 @fragment
 fn fragment(in: VertexOutput) -> @location(0) vec4f {
     let pos = in.world_position.xyz;
-    let p = normalize(pos-center_radius.xyz);
-    let eye = normalize(view.world_position-pos);
-    let n = normalize(in.world_normal);
+    let offset = local_dir(pos-center_radius.xyz)/center_radius.w;
+    let p = normalize(offset);
+    let eye = local_dir(normalize(view.world_position-pos));
+    let n = local_dir(normalize(in.world_normal));
     let layer = sun_layer.w;
+    if layer>4.5 {return corona(offset,eye);}
+    if layer>3.5 {return vec4f(photosphere(p,eye),1.0);}
     if layer>2.5 {return vec4f(sky(-eye),1.0);}
     if layer>1.5 {
-        let distance = length(cross(pos,eye));
+        let distance = length(cross(offset,eye));
         let outer = max(0.0,distance-1.0);
         let thickness = exp(-outer*104.0)*(1.0-smoothstep(1.04,1.067,distance));
         let day = smoothstep(-0.25,0.46,dot(p,sun_layer.xyz));

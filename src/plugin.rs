@@ -1,0 +1,201 @@
+use crate::{
+    Body, BodyKind, CelestialBody,
+    material::{Surface, rock_map},
+};
+use bevy::{prelude::*, transform::TransformSystems};
+
+/// Adds rendering only. The host owns the camera, background and physics.
+pub struct PlanetPlugin;
+
+#[derive(Component)]
+#[require(Transform, Visibility)]
+pub struct Starfield;
+
+#[derive(Resource)]
+pub struct SkySettings {
+    /// Used when there is no sun.
+    pub light_direction: Vec3,
+    pub animate: bool,
+    pub clouds: bool,
+    pub seconds: f32,
+}
+impl Default for SkySettings {
+    fn default() -> Self {
+        Self {
+            light_direction: Vec3::new(-0.8, 0.48, 0.6).normalize(),
+            animate: true,
+            clouds: true,
+            seconds: 0.0,
+        }
+    }
+}
+
+#[derive(Resource)]
+struct Materials {
+    detail: Handle<Image>,
+    sphere: Handle<Mesh>,
+}
+
+#[derive(Component)]
+struct Parts(Vec<Entity>);
+
+impl Plugin for PlanetPlugin {
+    fn build(&self, app: &mut App) {
+        bevy::asset::embedded_asset!(app, "surface.wesl");
+        app.add_plugins(MaterialPlugin::<Surface>::default())
+            .init_resource::<SkySettings>()
+            .add_systems(PreStartup, prepare)
+            .add_systems(Update, (remove_visuals, build_visuals, build_sky).chain())
+            .add_systems(PostUpdate, illuminate.after(TransformSystems::Propagate));
+    }
+}
+fn prepare(
+    mut commands: Commands,
+    mut images: ResMut<Assets<Image>>,
+    mut meshes: ResMut<Assets<Mesh>>,
+) {
+    commands.insert_resource(Materials {
+        detail: images.add(rock_map()),
+        sphere: meshes.add(Sphere::new(1.0).mesh().ico(52).unwrap()),
+    });
+}
+fn remove_visuals(
+    mut removed: RemovedComponents<CelestialBody>,
+    parts: Query<&Parts>,
+    mut commands: Commands,
+) {
+    for entity in removed.read() {
+        if let Ok(parts) = parts.get(entity) {
+            for &id in &parts.0 {
+                commands.entity(id).try_despawn();
+            }
+            commands.entity(entity).remove::<Parts>();
+        }
+    }
+}
+
+fn surface(shared: &Materials, layer: f32) -> Surface {
+    Surface {
+        center_radius: Vec4::W,
+        sun_layer: Vec3::Y.extend(layer),
+        weather: Vec4::ZERO,
+        detail: shared.detail.clone(),
+        inverse_rotation: Vec4::W,
+        blend: layer == 2.0 || layer == 5.0,
+    }
+}
+fn build_sky(
+    mut commands: Commands,
+    sky: Query<Entity, Added<Starfield>>,
+    shared: Res<Materials>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut materials: ResMut<Assets<Surface>>,
+) {
+    for id in &sky {
+        let mut sphere = Sphere::new(500.0).mesh().ico(6).unwrap();
+        sphere.invert_winding().unwrap();
+        commands.entity(id).insert((
+            Mesh3d(meshes.add(sphere)),
+            MeshMaterial3d(materials.add(surface(&shared, 3.0))),
+        ));
+    }
+}
+fn build_visuals(
+    mut commands: Commands,
+    shared: Res<Materials>,
+    bodies: Query<(Entity, &CelestialBody, Option<&Parts>), Changed<CelestialBody>>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut materials: ResMut<Assets<Surface>>,
+) {
+    for (id, body, previous) in &bodies {
+        if let Some(parts) = previous {
+            for &child in &parts.0 {
+                commands.entity(child).try_despawn();
+            }
+        }
+        let mut parts = Vec::new();
+        let mut add = |layer, mesh: Handle<Mesh>, scale: f32| {
+            parts.push(
+                commands
+                    .spawn((
+                        ChildOf(id),
+                        Mesh3d(mesh),
+                        MeshMaterial3d(materials.add(surface(&shared, layer))),
+                        Transform::from_scale(Vec3::splat(body.radius * scale)),
+                    ))
+                    .id(),
+            );
+        };
+        match body.kind {
+            BodyKind::Planet(world) => {
+                add(
+                    0.0,
+                    meshes.add(world.mesh(Body::Planet, body.subdivisions)),
+                    1.0,
+                );
+                add(2.0, shared.sphere.clone(), 1.07);
+            }
+            BodyKind::Moon(world) => add(
+                1.0,
+                meshes.add(world.mesh(Body::Moon, body.subdivisions)),
+                1.0,
+            ),
+            BodyKind::Sun(_) => {
+                add(4.0, shared.sphere.clone(), 1.0);
+                add(5.0, shared.sphere.clone(), 1.55);
+            }
+        }
+        commands.entity(id).insert(Parts(parts));
+    }
+}
+
+fn illuminate(
+    time: Res<Time>,
+    mut settings: ResMut<SkySettings>,
+    bodies: Query<(&CelestialBody, &GlobalTransform, &Parts)>,
+    handles: Query<&MeshMaterial3d<Surface>>,
+    mut materials: ResMut<Assets<Surface>>,
+) {
+    if settings.animate {
+        settings.seconds += time.delta_secs();
+    }
+    let suns: Vec<_> = bodies
+        .iter()
+        .filter_map(|(b, t, _)| matches!(b.kind, BodyKind::Sun(_)).then_some(t.translation()))
+        .collect();
+    for (body, global, parts) in &bodies {
+        let (scale, rotation, center) = global.to_scale_rotation_translation();
+        let inverse = rotation.inverse();
+        let sun = suns
+            .iter()
+            .min_by(|a, b| {
+                a.distance_squared(center)
+                    .total_cmp(&b.distance_squared(center))
+            })
+            .and_then(|&pos| (pos - center).try_normalize())
+            .unwrap_or(settings.light_direction);
+        let (seed, clouds, temperature, activity) = match body.kind {
+            BodyKind::Sun(star) => (star.seed, 0.0, star.kelvin, star.activity),
+            BodyKind::Planet(w) | BodyKind::Moon(w) => {
+                (w.seed, settings.clouds as u8 as f32, 0.0, 0.0)
+            }
+        };
+        for &child in &parts.0 {
+            let Ok(handle) = handles.get(child) else {
+                continue;
+            };
+            let Some(mut s) = materials.get_mut(&handle.0) else {
+                continue;
+            };
+            s.center_radius = center.extend(body.radius * scale.x.abs());
+            s.sun_layer = (inverse * sun.normalize_or_zero()).extend(s.sun_layer.w);
+            s.inverse_rotation = Vec4::from_array(inverse.to_array());
+            s.weather = Vec4::new(
+                settings.seconds,
+                if temperature > 0.0 { activity } else { clouds },
+                (seed % 65536) as f32 * 0.013,
+                temperature,
+            );
+        }
+    }
+}

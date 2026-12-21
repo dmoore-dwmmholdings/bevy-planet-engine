@@ -167,14 +167,45 @@ fn planet(p: Vec3, seed: u32, plates: &[Vec3], sea: f32) -> Vec2 {
     Vec2::new(h, moisture)
 }
 
+/// Cached spherical regions or crater bins for repeated local-space queries.
+pub struct SurfaceSampler {
+    world: World,
+    plates: Vec<Vec3>,
+    moon: Option<Moon>,
+}
+impl SurfaceSampler {
+    fn sample(&self, p: Vec3) -> Vec2 {
+        match &self.moon {
+            Some(m) => m.sample(p),
+            None => planet(p, self.world.seed, &self.plates, self.world.sea_level),
+        }
+    }
+
+    /// Visible surface radius in units of the body's mean radius, including water.
+    pub fn radius(&self, direction: Dir3) -> f32 {
+        let height = self.sample(*direction).x;
+        1.0 + if self.moon.is_some() {
+            height
+        } else {
+            height.max(0.0)
+        }
+    }
+}
+
 impl World {
+    pub fn sampler(&self, body: Body) -> SurfaceSampler {
+        SurfaceSampler {
+            world: *self,
+            plates: sites(self.seed, 24),
+            moon: (body == Body::Moon).then(|| Moon::new(self.seed ^ 0x5899, self.impacts)),
+        }
+    }
     /// Generate a closed unit-radius mesh. UV0 stores signed elevation and
     /// moisture (planet) or albedo (moon). Ocean depth survives sea clipping.
     pub fn mesh(&self, body: Body, subdivisions: u16) -> Mesh {
         let grid = IcoSphere::new(subdivisions as usize, |_| ());
         let points = grid.raw_points();
-        let plates = sites(self.seed, 24);
-        let moon = (body == Body::Moon).then(|| Moon::new(self.seed ^ 0x5899, self.impacts));
+        let sampler = self.sampler(body);
         let mut data = vec![[0.0; 2]; points.len()];
         let workers = std::thread::available_parallelism()
             .map_or(1, usize::from)
@@ -182,16 +213,10 @@ impl World {
         let size = points.len().div_ceil(workers).max(1024);
         std::thread::scope(|scope| {
             for (samples, dirs) in data.chunks_mut(size).zip(points.chunks(size)) {
-                let moon = &moon;
-                let plates = &plates;
+                let sampler = &sampler;
                 scope.spawn(move || {
                     for (out, &dir) in samples.iter_mut().zip(dirs) {
-                        let p = Vec3::from(dir);
-                        *out = match moon {
-                            Some(m) => m.sample(p),
-                            None => planet(p, self.seed, plates, self.sea_level),
-                        }
-                        .to_array();
+                        *out = sampler.sample(Vec3::from(dir)).to_array();
                     }
                 });
             }

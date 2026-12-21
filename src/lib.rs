@@ -2,7 +2,73 @@
 mod noise;
 mod terrain;
 
-pub use terrain::{Body, World};
+pub use terrain::{Body, SurfaceSampler, World};
+pub mod material;
+mod physics;
+mod plugin;
+pub use physics::{Gravity, GravityMember, GravityPlugin, Velocity};
+pub use plugin::{PlanetPlugin, SkySettings, Starfield};
+
+use bevy::prelude::*;
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum BodyKind {
+    Planet(World),
+    Moon(World),
+    Sun(Star),
+}
+
+/// Display temperature controls tint. Activity controls sunspot coverage.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Star {
+    pub seed: u32,
+    pub kelvin: f32,
+    pub activity: f32,
+}
+impl Default for Star {
+    fn default() -> Self {
+        Self {
+            seed: 1,
+            kelvin: 5772.0,
+            activity: 0.65,
+        }
+    }
+}
+
+/// Put physics components on this root. Generated visuals are separate children.
+#[derive(Component, Clone, Copy, Debug, PartialEq)]
+#[require(Transform, Visibility)]
+pub struct CelestialBody {
+    pub kind: BodyKind,
+    /// Nominal sphere collider radius in game units.
+    pub radius: f32,
+    pub mass: f32,
+    pub subdivisions: u16,
+}
+impl CelestialBody {
+    pub fn new(kind: BodyKind, radius: f32, mass: f32) -> Self {
+        assert!(radius.is_finite() && radius > 0.0 && mass.is_finite() && mass >= 0.0);
+        Self {
+            kind,
+            radius,
+            mass,
+            subdivisions: 96,
+        }
+    }
+    pub fn planet(seed: u32, radius: f32, mass: f32) -> Self {
+        Self::new(BodyKind::Planet(World { seed, ..default() }), radius, mass)
+    }
+    pub fn moon(seed: u32, radius: f32, mass: f32) -> Self {
+        Self::new(BodyKind::Moon(World { seed, ..default() }), radius, mass)
+    }
+    pub fn sun(seed: u32, radius: f32, mass: f32) -> Self {
+        Self::new(BodyKind::Sun(Star { seed, ..default() }), radius, mass)
+    }
+    pub fn with_resolution(mut self, subdivisions: u16) -> Self {
+        self.subdivisions = subdivisions;
+        self
+    }
+}
 
 /// Seamless 512px detail map. RG encodes local slope and B stores rock tone.
 pub fn detail_tile() -> Vec<u8> {

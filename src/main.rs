@@ -1,5 +1,3 @@
-mod material;
-
 use bevy::{
     core_pipeline::tonemapping::Tonemapping,
     input::mouse::{AccumulatedMouseMotion, AccumulatedMouseScroll, MouseScrollUnit},
@@ -8,8 +6,8 @@ use bevy::{
     render::view::screenshot::{Screenshot, ScreenshotCaptured},
     tasks::{AsyncComputeTaskPool, Task, futures::check_ready},
 };
+use bevy_planet_engine::material::{Surface, rock_map};
 use bevy_planet_engine::{Body, World};
-use material::{Surface, rock_map};
 
 const MOON: Vec3 = Vec3::new(1.86, 0.46, -0.47);
 const RADIUS: f32 = 0.355;
@@ -199,6 +197,7 @@ fn setup(
             sun_layer: v.sun_dir().extend(layer as u8 as f32),
             weather: v.weather(),
             detail: detail.clone(),
+            inverse_rotation: Vec4::W,
             blend: layer == Layer::Air,
         });
         commands.spawn((

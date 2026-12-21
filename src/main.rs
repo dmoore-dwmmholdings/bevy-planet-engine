@@ -184,7 +184,15 @@ fn main() -> AppExit {
         .add_systems(Startup, setup)
         .add_systems(
             Update,
-            (controls, regenerate, animate, update_hud, capture).chain(),
+            (
+                controls,
+                regenerate,
+                orbit_camera,
+                animate,
+                update_hud,
+                capture,
+            )
+                .chain(),
         )
         .run()
 }
@@ -372,19 +380,13 @@ fn regenerate(
     }
 }
 
-fn animate(
-    mut v: ResMut<Viewer>,
+fn orbit_camera(
+    v: Res<Viewer>,
     generation: Res<Generation>,
     mut cache: Local<Option<(World, Body, SurfaceSampler)>>,
-    time: Res<Time>,
     mut camera: Single<&mut Transform, With<Camera3d>>,
     window: Single<&Window>,
-    mut surfaces: ResMut<Assets<Surface>>,
-    mut layers: Query<(&Layer, &mut Visibility)>,
 ) {
-    if v.moving {
-        v.time += time.delta_secs();
-    }
     let body = if v.focus == Focus::Moon {
         Body::Moon
     } else {
@@ -401,6 +403,16 @@ fn animate(
         window.width() / window.height().max(1.0),
         cache.as_ref().map(|(_, _, s)| s),
     );
+}
+fn animate(
+    mut v: ResMut<Viewer>,
+    time: Res<Time>,
+    mut surfaces: ResMut<Assets<Surface>>,
+    mut layers: Query<(&Layer, &mut Visibility)>,
+) {
+    if v.moving {
+        v.time += time.delta_secs();
+    }
     for (layer, mut vis) in &mut layers {
         *vis = match (v.focus, layer) {
             (Focus::Planet, Layer::Moon) | (Focus::Moon, Layer::Planet | Layer::Air) => {
@@ -450,7 +462,7 @@ fn update_hud(
                 text.0 = next;
             }
         } else if text.0.is_empty() {
-            text.0="1  System     2  Planet     3  Moon       Drag  Orbit     Scroll  Zoom       P / N  Seed     [ / ]  Sea     Arrows  Sun     C  Clouds     Space  Pause     H  Hide".into();
+            text.0="1  System    2  Planet    3  Moon    Drag  Orbit    Right drag  Tilt    Scroll  Zoom    P / N  Seed    [ / ]  Sea    Arrows  Sun    C  Clouds    Space  Pause    H  Hide".into();
         }
     }
 }

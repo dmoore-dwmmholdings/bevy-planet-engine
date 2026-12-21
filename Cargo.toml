@@ -1,3 +1,8 @@
+[workspace]
+members = ["demos/cinematic", "demos/sandbox"]
+default-members = ["."]
+resolver = "3"
+
 [package]
 name = "bevy-planet-engine"
 version = "0.1.0"

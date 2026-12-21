@@ -1,4 +1,6 @@
-//! Deterministic spherical terrain for Bevy.
+//! Deterministic spherical and side-view terrain for Bevy.
+mod landscape;
+pub use landscape::{Ground2d, Landscape2d};
 pub mod lod;
 mod weather;
 pub use weather::{Conditions, WeatherFrame, WeatherSettings};

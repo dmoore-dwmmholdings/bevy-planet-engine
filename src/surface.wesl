@@ -155,6 +155,7 @@ fn detail(p: vec3f, n: vec3f) -> vec4f {
 struct Forecast {
     systems: array<vec4f,4>,
     state: vec4f,
+    layers: vec4f,
 }
 @group(constants::MATERIAL_BIND_GROUP) @binding(7) var volume: texture_3d<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(8) var volume_sampler: sampler;
@@ -184,38 +185,79 @@ fn storm_field(p:vec3f) -> vec4f {
     return vec4f(warped,strength);
 }
 
-// Extinction per body radius. X contains condensed water, Y rain shafts.
-fn cloud_density(q:vec3f, fine:bool, close:f32) -> vec2f {
-    let r=length(q);
-    let h=r-1.0;
-    if h<0.0 || h>0.041 {return vec2f(0.0);}
+@group(constants::MATERIAL_BIND_GROUP) @binding(12) var relief:texture_2d<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(13) var relief_sampler:sampler;
+
+fn mountain_height(p:vec3f)->f32 {
+    var uv=p.xy/dot(abs(p),vec3f(1.));
+    if p.z<0. {
+        let signs=select(vec2f(-1.),vec2f(1.),uv>=vec2f(0.));
+        uv=(1.-abs(uv.yx))*signs;
+    }
+    return (1.-textureSampleLevel(relief,relief_sampler,0.5+0.5*uv,0.).r)*0.085;
+}
+
+fn advect(p:vec3f,angle:f32)->vec3f {
+    let c=cos(angle);
+    let s=sin(angle);
+    return vec3f(c*p.x-s*p.z,p.y,s*p.x+c*p.z);
+}
+
+// Thin ice filaments, stretched along the zonal wind. The longitude-free
+// coordinates stay continuous over the poles and at the date line.
+fn cirrus(p:vec3f,h:f32,seed:vec3f)->f32 {
+    let jet=forecast.state.y*2.08;
+    let wind=advect(p,jet+0.13*sin(5.*p.y+0.43*jet));
+    let front=field(wind*1.27+seed.zxy+forecast.state.x*0.002);
+    let u=wind*vec3f(1.6,13.2,1.6)+seed+front.rgb*0.67;
+    let streak=field(u+vec3f(0.,h*37.,0.));
+    let veil=field(u*2.21+0.21*streak.gbr);
+    let filament=0.48*streak.r+0.34*veil.g+0.18*streak.a;
+    let line=smoothstep(0.33,0.68,filament);
+    let coverage=smoothstep(0.46,0.76,front.g+0.19*(forecast.state.w-1.));
+    let mid=0.0605+0.004*(front.r-0.5);
+    return 42.*coverage*line*(1.-smoothstep(0.0005,0.004,abs(h-mid)));
+}
+
+// A broken field of middle-level cloudlets with its own advected coverage.
+fn altocumulus(p:vec3f,h:f32,seed:vec3f)->f32 {
+    let wind=advect(p,forecast.state.y*1.44+0.066*cos(p.y*12.));
+    let mass=field(wind*1.23+seed.yzx+forecast.state.x*0.0017);
+    let q=wind*8.1+mass.rgb*0.59+seed.zxy;
+    let cells=field(q+vec3f(0.,-h*4.1,0.));
+    let small=field(q*2.55+cells.rgb*0.12);
+    let body=0.5*mass.r+0.12*cells.r+0.20*cells.a+0.18*small.b;
+    let height=(h-0.043-0.002*mass.g)/0.008;
+    let envelope=smoothstep(0.,0.23,height)*(1.-smoothstep(0.28,1.,height));
+    return 151.*envelope*smoothstep(0.50,0.63,body+0.19*(forecast.state.w-1.)+0.044*env.climate.y);
+}
+
+fn low_cloud(p:vec3f,h:f32,storm:f32,rain:f32,fine:bool,close:f32)->vec2f {
     let climate=forecast.state;
-    let system=storm_field(q/r);
-    let storm=system.w;
-    let rain=smoothstep(0.30,0.89,storm);
-    if h<0.012 && rain==0.0 {return vec2f(0.0);}
-    let p=system.xyz;
     let drift=climate.y;
     let jet=drift+0.065*sin(8.0*p.y+drift*1.7)+0.012*sin(22.0*p.y-drift*2.5)+h*0.38;
-    let wind=vec3f(p.x*cos(jet)-p.z*sin(jet),p.y,p.x*sin(jet)+p.z*cos(jet));
+    let wind=advect(p,jet);
     let seed=fract(weather.z*vec3f(0.713,0.527,0.239));
     let circulation=field(wind*0.89+seed+climate.x*0.0014);
     let curl=wind+0.077*(circulation.rgb-0.5);
     let macro_cloud=field(curl*1.56+seed);
     let lift=saturate(circulation.g*0.82+0.52*storm+env.climate.x*0.12);
-    let base=0.012+0.004*macro_cloud.g-0.005*rain;
+    // Stable air spreads into shallow sheets. Warm, unstable regions
+    // form rounded cumulus. Only the storm cores rise through the gap.
+    let convection=smoothstep(0.36,0.66,macro_cloud.r+env.climate.x*0.18+storm*0.53);
+    let base=forecast.layers.w+0.003*macro_cloud.g-0.0015*rain;
     let billow=field(curl*6.1+seed+0.021*drift);
-    let top=base+0.004+0.014*lift+0.009*storm+0.007*(billow.b-0.35);
+    let top=min(0.055,min(0.042,base+0.006+0.009*lift*convection+0.006*(billow.b-0.32))+0.017*rain);
     if h>top {return vec2f(0.0);}
     let height=(h-base)/(top-base);
     let humidity=0.055*env.climate.y+0.32*(climate.w-1.0);
     let coverage=0.61*circulation.r+0.39*macro_cloud.g+humidity+0.23*storm;
     let shape=field(curl*4.85+seed+vec3f(0.0,-h*5.6,climate.x*0.005));
     let shaft=rain*smoothstep(0.31,0.73,shape.r+0.22*macro_cloud.b)*(1.0-smoothstep(0.0,0.22,height));
-    if height<0.0 {return vec2f(0.0,shaft*62.0);}
+    if height<0.0 {return vec2f(0.0,shaft*38.0);}
     let envelope=smoothstep(0.0,0.16,height)*(1.0-smoothstep(0.33,1.0,height));
-    let body=coverage+0.27*(shape.r-0.5)+0.17*(shape.b-0.5)+0.08*(macro_cloud.a-0.5);
-    var density=body-0.551-0.13*(1.0-envelope);
+    let body=coverage+mix(0.10,0.32,convection)*(shape.r-0.5)+0.18*(shape.b-0.5)+0.08*(macro_cloud.a-0.5);
+    var density=body-0.562-0.13*(1.0-envelope);
     if fine && density > -0.08 {
         let small=field(curl*14.0+seed+vec3f(drift*0.32,-h*12.0,0.0));
         density+=0.10*(small.b-0.5)+0.065*(small.a-0.5)+0.055*(small.g-0.5);
@@ -230,7 +272,35 @@ fn cloud_density(q:vec3f, fine:bool, close:f32) -> vec2f {
         }
     }
     let water=smoothstep(-0.05,0.16,density)*envelope*min(1.0,climate.w*1.6);
-    return vec2f(water*(310.0+220.0*storm),shaft*62.0);
+    return vec2f(water*(346.0+165.0*storm),shaft*38.0);
+}
+
+// X is cloud extinction, Y is precipitation, both per body radius.
+// Only precipitation can extend through the clearance above the bed.
+fn cloud_density(q:vec3f,fine:bool,close:f32)->vec2f {
+    let r=length(q);
+    let h=r-1.;
+    if h<0. || h>0.067 {return vec2f(0.);}
+    let p=q/r;
+    let layers=forecast.layers;
+    let seed=fract(weather.z*vec3f(0.713,0.527,0.239));
+    var water=vec2f(0.);
+    if h>0.056 {
+        if layers.z>0. {water.x=layers.z*cirrus(p,h,seed);}
+    } else {
+        if h>0.043 && h<0.053 && layers.y>0. {
+            water.x=layers.y*altocumulus(p,h,seed);
+        }
+        if layers.x>0. {
+            let system=storm_field(p);
+            let rain=smoothstep(0.30,0.89,system.w);
+            if rain>0. || (h>=layers.w && h<0.042) {
+                water+=layers.x*low_cloud(system.xyz,h,system.w,rain,fine,close);
+            }
+        }
+    }
+    if water.x>0. {water.x*=smoothstep(0.004,0.009,h-mountain_height(p));}
+    return water;
 }
 
 // Sample along the actual light path so cloud shadows separate from
@@ -238,16 +308,21 @@ fn cloud_density(q:vec3f, fine:bool, close:f32) -> vec2f {
 fn cloud_light(q:vec3f, surface:bool) -> f32 {
     let sun=sun_layer.xyz;
     let b=dot(q,sun);
-    let top=1.041;
+    let top=1.067;
     let path=clamp(sqrt(max(0.0,b*b+top*top-dot(q,q)))-b,0.0,0.15);
-    let step_len=path*0.25;
     var depth=0.0;
-    for(var j=0;j<4;j++){
-        let a=f32(j)*0.25;
-        let h=select(path*(a*a+a*0.25+0.03125),(f32(j)+0.5)*step_len,surface);
-        let segment=select(path*(a*0.5+0.0625),step_len,surface);
-        let sample_pos=q+h*sun;
-        depth+=cloud_density(sample_pos,false,0.0).x*segment;
+    // Sample all altitudes, biasing the shadow taps toward the cloud
+    // itself for interior lighting. Avoid wasting ground taps in clear air.
+    let gap=max(0.,1.+forecast.layers.w-0.002-length(q));
+    let start=min(path,gap/max(0.1,b+0.5*path));
+    for(var j=0;j<6;j++){
+        let u=f32(j)/6.;
+        let v=(f32(j)+1.)/6.;
+        let a=select(u*u,u,surface);
+        let z=select(v*v,v,surface);
+        let h=start+(path-start)*0.5*(a+z);
+        let segment=(path-start)*(z-a);
+        depth+=cloud_density(q+h*sun,false,0.0).x*segment;
     }
     if surface {return 0.32+0.68*exp(-depth);}
     // A broad secondary lobe approximates light leaking through dense clouds.
@@ -339,7 +414,7 @@ struct Transport {
 
 fn atmosphere(end: vec3f, eye: vec3f, distance_to_eye: f32, jitter: f32) -> Transport {
     var result=Transport(vec3f(0.0),vec3f(1.0));
-    let cloudy=weather.y*forecast.state.w>0.0;
+    let cloudy=weather.y*forecast.state.w>0.0 && any(forecast.layers.xyz>vec3f(0.));
     if !cloudy && env.sky.w<=0.0 { return result; }
     // Stop at the real displaced surface or far side of the air shell.
     let b=dot(end,eye);
@@ -348,7 +423,7 @@ fn atmosphere(end: vec3f, eye: vec3f, distance_to_eye: f32, jitter: f32) -> Tran
     let mu=clamp(dot(-eye,sun_layer.xyz),-1.0,1.0);
     let rayleigh=0.75*(1.0+mu*mu);
     let mie=phase_hg(mu,0.76);
-    let steps=select(14.0,clamp(16.0+210.0*span,18.0,72.0),cloudy);
+    let steps=select(14.0,clamp(20.0+230.0*span,24.0,84.0),cloudy);
     // Concentrate steps around an observer under the clouds. Finer
     // samples here keep the nearest billows from breaking into screen noise.
     let bias=0.86*(1.0-smoothstep(1.03,1.075,length(end+eye*distance_to_eye)));
@@ -368,13 +443,13 @@ fn atmosphere(end: vec3f, eye: vec3f, distance_to_eye: f32, jitter: f32) -> Tran
         var extinction=molecular+aerosol;
         let sunlight=sun_transmission(q);
         var source=(molecular*rayleigh+aerosol*0.84*mie)*sunlight;
-        if cloudy && r<1.041 {
+        if cloudy && r<1.067 {
             let close=1.0-smoothstep(0.045,0.28,distance_to_eye-span+along);
             let water=cloud_density(q,true,close);
             if water.x+water.y>0.0 {
                 let light=cloud_light(q,false);
                 let day=smoothstep(-0.19,0.43,dot(q,sun_layer.xyz));
-                let bounce=(vec3f(0.28)+0.17*env.sky.rgb)*(0.02+day)*(0.38+0.62*smoothstep(1.009,1.032,r));
+                let bounce=(vec3f(0.28)+0.17*env.sky.rgb)*(0.02+day)*(0.38+0.62*smoothstep(1.021,1.048,r));
                 let direct=sunlight*(phase*light*1.42)*(1.0-0.5*close*(1.0-light));
                 source+=water.x*(bounce+direct)+water.y*(0.45*bounce+0.29*direct);
                 extinction+=water.x+water.y;
@@ -399,9 +474,14 @@ fn water_light(p:vec3f,n:vec3f,eye:vec3f,body:vec3f,rough:f32,close:f32)->vec3f 
     let horizon=exp(-5.0*up);
     var sky_color=mix(0.38*env.sky.rgb,0.42*env.sky.rgb+vec3f(0.29,0.31,0.32),horizon);
     if close>0.0 && weather.y*forecast.state.w>0.0 && up>0.0 {
-        let t=sqrt(up*up+0.036324)-up;
-        let cloud=cloud_density(p+t*ray,false,0.0).x;
-        let cover=close*smoothstep(0.0,0.2,up)*(1.0-exp(-cloud*0.006));
+        let bands=vec3f(forecast.layers.w+0.0047,0.047,0.061);
+        var optical=0.;
+        for(var i=0;i<3;i++){
+            let radius=1.+bands[i];
+            let t=sqrt(up*up+radius*radius-1.)-up;
+            optical+=cloud_density(p+t*ray,false,0.0).x*0.005;
+        }
+        let cover=close*smoothstep(0.0,0.2,up)*(1.0-exp(-optical));
         sky_color=mix(sky_color,vec3f(0.69,0.73,0.76),cover);
     }
     let fresnel=0.0204+0.9796*pow(1.0-mu,5.0);
@@ -636,7 +716,7 @@ fn planet(p: vec3f, n: vec3f, eye: vec3f, data: vec2f, range: f32, angular_pixel
         color=mix(color,stream(p,eye,range,angular_pixel*range,light,color),land*(1.0-polar));
     }
     color*=mix(vec3f(1.0),sun_transmission(q),day);
-    if weather.y*forecast.state.w>0.0 && nl>0.0 && length(q)<1.041 {
+    if weather.y*forecast.state.w>0.0 && nl>0.0 && length(q)<1.067 {
         color*=cloud_light(q,true);
     }
     // Molten channels and bioluminescent forest margins remain visible at night.

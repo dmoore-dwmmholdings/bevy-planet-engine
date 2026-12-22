@@ -93,6 +93,7 @@ fn surface(shared: &Materials, layer: f32) -> Surface {
         detail: shared.detail.clone(),
         volume: shared.volume.clone(),
         forecast: default(),
+        relief: None,
         rivers: shared.empty.clone(),
         planet: None,
         ocean: default(),
@@ -121,6 +122,7 @@ fn build_visuals(
     mut commands: Commands,
     shared: Res<Materials>,
     bodies: Query<(Entity, &CelestialBody, Option<&Parts>), Changed<CelestialBody>>,
+    mut images: ResMut<Assets<Image>>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<Surface>>,
 ) {
@@ -138,11 +140,13 @@ fn build_visuals(
             }
         }
         let mut parts = Vec::new();
-        let mut add = |layer, mesh: Handle<Mesh>, scale: f32| {
+        let mut add = |layer, mesh: Handle<Mesh>, scale: f32, relief: Option<Handle<Image>>| {
+            let mut material = surface(&shared, layer);
+            material.relief = relief;
             let mut visual = commands.spawn((
                 ChildOf(id),
                 Mesh3d(mesh.clone()),
-                MeshMaterial3d(materials.add(surface(&shared, layer))),
+                MeshMaterial3d(materials.add(material)),
                 Transform::from_scale(Vec3::splat(body.radius * scale)),
             ));
             match body.kind {
@@ -161,21 +165,20 @@ fn build_visuals(
         };
         match body.kind {
             BodyKind::Planet(world) => {
-                add(
-                    0.0,
-                    meshes.add(world.mesh(Body::Planet, body.subdivisions)),
-                    1.0,
-                );
-                add(2.0, shared.shell.clone(), 1.07);
+                let mesh = world.mesh(Body::Planet, body.subdivisions);
+                let relief = images.add(crate::material::cloud_relief(&mesh));
+                add(0., meshes.add(mesh), 1., Some(relief.clone()));
+                add(2., shared.shell.clone(), 1.07, Some(relief));
             }
             BodyKind::Moon(world) => add(
                 1.0,
                 meshes.add(world.mesh(Body::Moon, body.subdivisions)),
                 1.0,
+                None,
             ),
             BodyKind::Sun(_) => {
-                add(4.0, shared.sphere.clone(), 1.0);
-                add(5.0, shared.sphere.clone(), 1.55);
+                add(4.0, shared.sphere.clone(), 1.0, None);
+                add(5.0, shared.sphere.clone(), 1.55, None);
             }
         }
         commands.entity(id).insert(Parts(parts, *body));

@@ -126,7 +126,8 @@ impl Viewer {
                 "--density" | "--clouds" | "--temperature" | "--moisture" | "--relief"
                 | "--frequency" | "--roughness" | "--weather-speed" | "--wind" | "--storms"
                 | "--haze" | "--time" | "--radius-km" | "--sea-wind" | "--tides" | "--runoff"
-                | "--gravity" => {
+                | "--gravity" | "--low-clouds" | "--mid-clouds" | "--high-clouds"
+                | "--cloud-base" => {
                     let n = value().parse::<f32>().expect("expected a number");
                     assert!(n.is_finite());
                     let p = &mut v.world.profile;
@@ -140,6 +141,10 @@ impl Viewer {
                         "--wind" => p.weather.wind = n.clamp(-2., 2.),
                         "--weather-speed" => p.weather.speed = n.clamp(0., 4.),
                         "--storms" => p.weather.storms = n.clamp(0., 2.),
+                        "--low-clouds" => p.weather.cloud_layers.x = n.clamp(0., 2.),
+                        "--mid-clouds" => p.weather.cloud_layers.y = n.clamp(0., 2.),
+                        "--high-clouds" => p.weather.cloud_layers.z = n.clamp(0., 2.),
+                        "--cloud-base" => p.weather.cloud_base = n.clamp(0.018, 0.029),
                         "--haze" => p.weather.haze = n.clamp(0., 3.),
                         "--density" => p.density = n.clamp(0., 3.),
                         "--clouds" => p.clouds = n.clamp(0., 2.),
@@ -203,7 +208,7 @@ impl Viewer {
                 }
                 "--help" => {
                     println!(
-                        "Generation: --preset temperate|desert|frozen|volcanic|fungal|lagoon, then --terrain NAME --palette NAME --sky RRGGBB --density N --haze N --clouds N --wind N --storms N --weather-speed N --time SECONDS --temperature N --moisture N --relief N --frequency N --roughness N"
+                        "Generation: --preset temperate|desert|frozen|volcanic|fungal|lagoon, then --terrain NAME --palette NAME --sky RRGGBB --density N --haze N --clouds N --low-clouds N --mid-clouds N --high-clouds N --cloud-base RADII --wind N --storms N --weather-speed N --time SECONDS --temperature N --moisture N --relief N --frequency N --roughness N"
                     );
                     println!(
                         "bevy-planet-engine [--seed N] [--sea LEVEL] [--impacts N] [--editor] [--lod 0..10] [--planet|--moon|--river] [--radius-km N] [--gravity N] [--sea-wind N] [--tides N] [--runoff N] [--altitude RADII] [--yaw DEGREES] [--tilt DEGREES] [--clear] [--still] [--no-hud] [--capture FILE.png]"
@@ -349,21 +354,26 @@ fn setup(
     let detail = images.add(rock_map());
     let empty = buffers.add(bevy::render::storage::ShaderBuffer::from(vec![Vec4::ZERO]));
     let volume = images.add(bevy_planet_engine::material::cloud_map());
+    let planet = v.world.mesh(Body::Planet, SUBDIVISIONS);
+    let relief = images.add(bevy_planet_engine::material::cloud_relief(&planet));
     commands.insert_resource(Generation {
+        relief: relief.clone(),
         displayed: v.world,
         task: None,
     });
-    for layer in [Layer::Planet, Layer::Moon, Layer::Air, Layer::Sky] {
-        let (center, radius, mesh) = match layer {
-            Layer::Planet => (Vec3::ZERO, 1.0, v.world.mesh(Body::Planet, SUBDIVISIONS)),
-            Layer::Moon => (v.moon(), RADIUS, v.world.mesh(Body::Moon, SUBDIVISIONS)),
-            Layer::Air => (Vec3::ZERO, 1.07, atmosphere_mesh()),
-            Layer::Sky => {
-                let mut sphere = Sphere::new(1.0).mesh().ico(8).unwrap();
-                sphere.invert_winding().unwrap();
-                (Vec3::ZERO, 200.0, sphere)
-            }
-        };
+    let mut sky = Sphere::new(1.).mesh().ico(8).unwrap();
+    sky.invert_winding().unwrap();
+    for (layer, center, radius, mesh) in [
+        (Layer::Planet, Vec3::ZERO, 1., planet),
+        (
+            Layer::Moon,
+            v.moon(),
+            RADIUS,
+            v.world.mesh(Body::Moon, SUBDIVISIONS),
+        ),
+        (Layer::Air, Vec3::ZERO, 1.07, atmosphere_mesh()),
+        (Layer::Sky, Vec3::ZERO, 200., sky),
+    ] {
         let material = surfaces.add(Surface {
             // Atmosphere density uses altitude above the planet's unit radius.
             center_radius: center.extend(if layer == Layer::Air { 1.0 } else { radius }),
@@ -371,6 +381,7 @@ fn setup(
             weather: v.weather(),
             detail: detail.clone(),
             volume: volume.clone(),
+            relief: Some(relief.clone()),
             forecast: v.world.weather(v.time),
             ocean: v.ocean(),
             rivers: empty.clone(),
@@ -491,6 +502,7 @@ fn controls(
 
 #[derive(Resource)]
 struct Generation {
+    relief: Handle<Image>,
     displayed: World,
     task: Option<Task<(World, Mesh, Option<Mesh>)>>,
 }
@@ -502,6 +514,7 @@ fn regenerate(
     v: Res<Viewer>,
     mut generation: ResMut<Generation>,
     mut meshes: ResMut<Assets<Mesh>>,
+    mut images: ResMut<Assets<Image>>,
     mut layers: Query<(Entity, &Layer, &mut Mesh3d)>,
 ) {
     if let Some(task) = &mut generation.task {
@@ -510,6 +523,7 @@ fn regenerate(
         };
         generation.task = None;
         if v.world.same_landscape(&world) && v.world.impacts == world.impacts {
+            generation.relief = images.add(bevy_planet_engine::material::cloud_relief(&planet));
             let planet = meshes.add(planet);
             let moon = moon.map(|m| meshes.add(m));
             for (entity, layer, mut handle) in &mut layers {
@@ -614,6 +628,7 @@ fn orbit_camera(
     );
 }
 fn animate(
+    generation: Res<Generation>,
     mut v: ResMut<Viewer>,
     time: Res<Time>,
     mut surfaces: ResMut<Assets<Surface>>,
@@ -636,6 +651,7 @@ fn animate(
     let sea = v.ocean();
     for (_, s) in surfaces.iter_mut() {
         s.ocean = sea;
+        s.relief = Some(generation.relief.clone());
         s.planet = Some(v.world);
         if s.sun_layer.w == 1. {
             s.center_radius = v.moon().extend(RADIUS);
@@ -817,7 +833,9 @@ mod tests {
         app.add_plugins(MinimalPlugins)
             .init_resource::<Viewer>()
             .init_resource::<Assets<Mesh>>()
+            .init_resource::<Assets<Image>>()
             .insert_resource(Generation {
+                relief: default(),
                 displayed: World::default(),
                 task: None,
             })

@@ -59,6 +59,9 @@ pub struct Surface {
     pub ocean: crate::Ocean,
     #[storage(11, read_only)]
     pub rivers: Handle<bevy::render::storage::ShaderBuffer>,
+    #[texture(12)]
+    #[sampler(13)]
+    pub relief: Option<Handle<Image>>,
     pub planet: Option<crate::World>,
     pub blend: bool,
 }
@@ -165,4 +168,98 @@ pub fn cloud_map() -> Image {
         ..ImageSamplerDescriptor::linear()
     });
     image
+}
+
+// Octahedral projection matches mountain_height in surface.wesl. An atlas
+// of high points stays fixed as the camera refines the terrain mesh.
+const SIDE: usize = 256;
+fn texel(p: Vec3) -> (usize, usize) {
+    let mut xy = p.xy() / p.abs().element_sum();
+    if p.z < 0. {
+        xy = (Vec2::ONE - xy.yx().abs()) * xy.signum();
+    }
+    let pixel = ((xy * 0.5 + 0.5) * SIDE as f32)
+        .as_uvec2()
+        .min(UVec2::splat(SIDE as u32 - 1));
+    (pixel.x as usize, pixel.y as usize)
+}
+
+/// Encode the maximum local relief of a unit planet mesh. A one-texel
+/// dilation keeps bilinear samples above the summit, even on a cell edge.
+pub fn cloud_relief(mesh: &Mesh) -> Image {
+    let Some(bevy::mesh::VertexAttributeValues::Float32x3(points)) =
+        mesh.attribute(Mesh::ATTRIBUTE_POSITION)
+    else {
+        panic!("Expected planet mesh positions");
+    };
+    // White represents sea level, including the fallback for non-planets.
+    let mut bins = vec![255u8; SIDE * SIDE];
+    for point in points {
+        let p = Vec3::from(*point);
+        let h = p.length() - 1.;
+        if h <= 0.001 {
+            continue;
+        }
+        let (x, y) = texel(p);
+        let cell = &mut bins[y * SIDE + x];
+        *cell = (*cell).min((255. - h * 3000.).floor() as u8);
+    }
+    let mut pixels = bins.clone();
+    for y in 0..SIDE {
+        for x in 0..SIDE {
+            let value = bins[y * SIDE + x];
+            if value == 255 {
+                continue;
+            }
+            for row in y.saturating_sub(1)..=(y + 1).min(SIDE - 1) {
+                for col in x.saturating_sub(1)..=(x + 1).min(SIDE - 1) {
+                    let cell = &mut pixels[row * SIDE + col];
+                    *cell = (*cell).min(value);
+                }
+            }
+        }
+    }
+    let mut image = Image::new(
+        Extent3d {
+            width: SIDE as u32,
+            height: SIDE as u32,
+            depth_or_array_layers: 1,
+        },
+        TextureDimension::D2,
+        pixels,
+        TextureFormat::R8Unorm,
+        RenderAssetUsages::RENDER_WORLD,
+    );
+    image.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor::linear());
+    image
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn cloud_relief_covers_summits_on_both_hemispheres() {
+        let mesh = crate::World::default().mesh(crate::Body::Planet, 56);
+        let bytes = cloud_relief(&mesh).data.unwrap();
+        let Some(bevy::mesh::VertexAttributeValues::Float32x3(points)) =
+            mesh.attribute(Mesh::ATTRIBUTE_POSITION)
+        else {
+            panic!()
+        };
+        let mut peaks = [0; 2];
+        for p in points {
+            let p = Vec3::from(*p);
+            if p.length() < 1.02 {
+                continue;
+            }
+            let (x, y) = texel(p);
+            for row in y.saturating_sub(1)..=(y + 1).min(SIDE - 1) {
+                for col in x.saturating_sub(1)..=(x + 1).min(SIDE - 1) {
+                    assert!((255 - bytes[row * SIDE + col]) as f32 / 3000. >= p.length() - 1.);
+                }
+            }
+            peaks[(p.z > 0.) as usize] += 1;
+        }
+        assert!(peaks.iter().all(|&n| n > 0));
+    }
 }

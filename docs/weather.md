@@ -16,6 +16,10 @@ The molecular contribution has a Rayleigh phase function. A shorter aerosol laye
 - [Real-Time Volumetric Rendering](https://patapom.com/topics/Revision2013/Revision%202013%20-%20Real-time%20Volumetric%20Rendering%20Course%20Notes.pdf) explains how to integrate light and extinction in a participating medium. The [GameDev.net discussion](https://www.gamedev.net/forums/topic/680832-horizonzero-dawn-cloud-system/) illustrates practical coverage and mapping choices. The linked [DiVA thesis](https://www.diva-portal.org/smash/get/diva2:1223894/FULLTEXT01.pdf) was inaccessible during the research.
 - [Stormscapes (2020)](https://research.google/pubs/stormscapes-simulating-cloud-dynamics-in-the-now/) models convective cloud formation and storms using atmospheric simulation. This engine takes a cheaper procedural approach for many planets on screen and reproducible seeking in the tour.
 
+- Webanck et al., [Procedural Cloudscapes](https://perso.liris.cnrs.fr/eric.galin/Articles/2018-cloudscapes.pdf) (Eurographics 2018), §4, separate large-scale coverage from the shape of each cloud type. The shader uses independent advected fields and vertical profiles. It omits the paper's keyframe transport solver.
+- Goswami and Neyret, [Real-time Landscape-size Convective Clouds Simulation and Rendering](https://diglib.eg.org/server/api/core/bitstreams/4fcb4dc8-93d3-4bfe-bf50-ee9857590a76/content) (VRIPHYS 2017), discuss controlling condensation height and cloud tops. The game uses procedural lift and storm intensity in place of their air parcel simulation.
+- The [WMO International Cloud Atlas](https://cloudatlas.wmo.int/en/some-useful-concepts-levels.html) describes low, middle and high clouds and vertically developing exceptions. The game uses the relative ordering and allows storm towers to cross levels. The heights below are art-directed fractions of the body radius, independent of the physical ocean settings.
+
 ## Runtime weather
 
 Each planet evaluates four moving pressure systems, staggered in longitude and alternating between hemispheres. The world seed sets their initial phase, latitude and rates. The planet's moisture and cloud controls influence storm strength. A radial band around each calm center drives uplift, twisting and rainfall. Strength grows and decays independently of wind. Wind changes the east-west movement and latitude-dependent shear.
@@ -43,6 +47,25 @@ With the plugin, set the edited world back on the root's `BodyKind::Planet`. Use
 
 The renderer generates one shared 64³ repeating RGBA texture with two bands of gradient noise and two scales of inverted cellular distance. Sampling the 3D volume in local space avoids a seam at the antimeridian. Wind and the four weather systems move those coordinates. Coverage, temperature and lift vary the cloud base and top. A higher-frequency layer erodes the edges near the observer.
 
-Clouds occupy part of the atmosphere below 0.041 radii. Rain adds extinction and scattered light beneath active storm decks. The integrator uses 18–72 view samples with clouds enabled and 14 for clear air. Cloud lighting uses four additional taps toward the sun. Terrain samples that same density along the light direction. The effect works from orbit, between the layers and below the cloud base.
+## Planetary cloud layers
+
+| Type | Altitude above sea level in radii | Motion and shape |
+| --- | --- | --- |
+| Stratus, cumulus | Default bases 0.024–0.027, ordinary tops up to 0.042 | Stable areas form shallower sheets. Higher lift produces rounded, eroded towers. |
+| Cumulonimbus | Storms lower the base by up to 0.0015 and reach 0.055 | Rising columns follow the rotating storm field and may send down rain shafts. |
+| Altocumulus | 0.043–0.053 | Patches of smaller cloudlets travel at 1.44 times the baseline drift. |
+| Cirrus | 0.056–0.067 | Thin streaks of ice travel at 2.08 times the baseline drift with latitude-dependent shear. |
+
+The earlier fair-weather base was 0.012–0.016. Sampling 32,768 approximately uniform directions on seed 42's temperate planet gave a 95th percentile surface elevation of 0.0187, so clouds could cut through the terrain. Each planet now stores a 256² octahedral map of the highest base-mesh vertices, padded by one texel. Cloud extinction fades to zero at 0.004 radii above mapped relief and reaches full strength at 0.009. The map stays fixed across LOD changes. It approximates very fine peaks. Rain is allowed below the clearance zone.
+
+Set `world.profile.weather.cloud_layers` to a `Vec3` of low, middle and high density multipliers (0–2, default 1). `cloud_base` adjusts the low deck from 0.018 to 0.029. The low deck drives the rain signal. The standalone viewer accepts the same values from the command line.
+
+```sh
+cargo run --locked -- --planet --altitude 0.009 --yaw -15 --tilt 85 --time 36
+cargo run --locked -- --planet --altitude 0.009 --yaw -15 --tilt 85 --time 36 --low-clouds 0 --mid-clouds 0 --high-clouds 1
+cargo run --locked -- --planet --cloud-base 0.027 --mid-clouds 0.6
+```
+
+All three levels participate in lighting, water reflections and surface shadows. The integrator uses 24–84 view samples with clouds enabled and 14 for clear air. Cloud lighting uses six taps along the light ray. These layers apply to spherical planets in the viewer, sandbox and cinematic tour. The flat and side-view plugins have separate sky shaders.
 
 This is a procedural model. It does not solve atmospheric fluid dynamics or accumulate rainfall. Cloud self-shadowing and diffuse fill approximate multiple scattering. Sample limits can produce grain around thin clouds near the horizon. Dense cloud views cost more GPU time. In the viewer, **C** switches to the clear-air path.

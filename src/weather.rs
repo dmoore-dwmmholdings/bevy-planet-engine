@@ -14,6 +14,10 @@ pub struct WeatherSettings {
     pub speed: f32,
     /// Near-surface aerosol density multiplier in 0..=3.
     pub haze: f32,
+    /// Relative optical density of the low, middle and high planetary cloud decks.
+    pub cloud_layers: Vec3,
+    /// Nominal cloud base above sea level in planetary radii (0.018 to 0.029).
+    pub cloud_base: f32,
     /// Weather seconds and wind radians at time zero, for continuous rate edits.
     pub offsets: Vec2,
 }
@@ -24,6 +28,8 @@ impl Default for WeatherSettings {
             storms: 1.,
             speed: 1.,
             haze: 1.,
+            cloud_layers: Vec3::ONE,
+            cloud_base: 0.024,
             offsets: Vec2::ZERO,
         }
     }
@@ -59,6 +65,8 @@ pub struct WeatherFrame {
     pub systems: [Vec4; 4],
     // Weather seconds, signed wind displacement, haze multiplier, cloud amount.
     pub state: Vec4,
+    /// Low, middle and high extinction multipliers and nominal base altitude.
+    pub layers: Vec4,
 }
 impl World {
     /// Seek directly to a time in seconds. No integration history is required.
@@ -67,7 +75,8 @@ impl World {
         let [t, drift] = settings.clock(seconds).to_array();
         let water = self.profile.clouds.clamp(0., 2.);
         let humidity = (1. + self.profile.moisture * 0.6).clamp(0.25, 1.4);
-        let strength = settings.storms.clamp(0., 2.) * water.min(1.) * humidity;
+        let layers = settings.cloud_layers.clamp(Vec3::ZERO, Vec3::splat(2.));
+        let strength = settings.storms.clamp(0., 2.) * water.min(1.) * humidity * layers.x.min(1.);
         let seed = self.seed;
         let offset = TAU * unit(seed);
         let systems = std::array::from_fn(|i| {
@@ -86,6 +95,7 @@ impl World {
         });
         WeatherFrame {
             systems,
+            layers: layers.extend(settings.cloud_base.clamp(0.018, 0.029)),
             state: Vec4::new(t, drift, settings.haze.clamp(0., 3.), water),
         }
     }
@@ -150,6 +160,17 @@ mod tests {
         w.profile.weather.set_rates(150., 2., -1.);
         assert_eq!(paused, w.weather(150.));
         assert!(w.weather(151.).state.y < paused.state.y);
+    }
+
+    #[test]
+    fn cloud_decks_are_independent_and_bounded() {
+        let mut w = World::default();
+        w.profile.weather.cloud_layers = Vec3::new(-1., 0.5, 3.);
+        w.profile.weather.cloud_base = 0.1;
+        let frame = w.weather(12.);
+        assert_eq!(frame.layers, Vec4::new(0., 0.5, 2., 0.029));
+        assert!(frame.systems.iter().all(|s| s.w == 0.));
+        assert!(w.same_landscape(&World::default()));
     }
 
     #[test]

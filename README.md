@@ -79,6 +79,8 @@ cargo run --locked -- --planet --editor --preset fungal --terrain islands --sky 
 | `--relief`, `--frequency`, `--roughness` | 0.1–2, 0.35–3.5, 0–2. Higher frequency makes land features smaller. |
 | `--temperature`, `--moisture` | −1 to 1 |
 | `--sky`, `--density`, `--clouds` | RRGGBB, 0–3, 0–2 |
+| `--low-clouds`, `--mid-clouds`, `--high-clouds` | Independent density multipliers from 0 to 2 |
+| `--cloud-base` | Low cloud base in radii, 0.018–0.029, default 0.024 |
 | `--haze`, `--wind` | 0–3 aerosol strength, −2 to 2 signed wind multiplier |
 | `--storms`, `--weather-speed` | 0–2 storm intensity, 0–4 weather rate |
 | `--time` | Starting time in seconds, also used for still captures |
@@ -119,12 +121,12 @@ In the **G** panel, change haze, cloud cover, wind, storms and weather speed. Ne
 
 ```sh
 cargo run --locked -- --planet --editor --time 36 --storms 1.3 --weather-speed 2
-cargo run --locked -- --planet --altitude 0.009 --yaw -36 --tilt 83
+cargo run --locked -- --planet --altitude 0.009 --yaw -15 --tilt 85 --time 36
 ```
 
-Clouds occupy a layer you can pass through. Watch their shadows move over the ocean, then look toward the horizon to see the atmosphere scatter the sunlight. The [research and implementation notes](docs/weather.md) explain the rendering model and how to query regional precipitation with `world.weather(seconds).sample(direction)`.
+Fly through low stratus and cumulus, broken middle clouds and fast high cirrus. Storm towers can grow across the gaps. Watch their shadows move over the ocean, then look toward the horizon to see the atmosphere scatter the sunlight. The [research and implementation notes](docs/weather.md) explain the rendering model and how to query regional precipitation with `world.weather(seconds).sample(direction)`.
 
-![Low clouds and aerial perspective over the coast](docs/weather-coast.png)
+![Clouds at several altitudes above the coast](docs/weather-coast.png)
 
 ## Add to a game
 

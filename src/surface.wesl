@@ -252,7 +252,7 @@ fn low_cloud(p:vec3f,h:f32,storm:f32,rain:f32,fine:bool,close:f32)->vec2f {
     let height=(h-base)/(top-base);
     let humidity=0.055*env.climate.y+0.32*(climate.w-1.0);
     let coverage=0.61*circulation.r+0.39*macro_cloud.g+humidity+0.23*storm;
-    let shape=field(curl*4.85+seed+vec3f(0.0,-h*5.6,climate.x*0.005));
+    let shape=field(curl*4.85+seed+vec3f((h-0.03)*4.3,-h*5.6,climate.x*0.005));
     let shaft=rain*smoothstep(0.31,0.73,shape.r+0.22*macro_cloud.b)*(1.0-smoothstep(0.0,0.22,height));
     if height<0.0 {return vec2f(0.0,shaft*38.0);}
     let envelope=smoothstep(0.0,0.16,height)*(1.0-smoothstep(0.33,1.0,height));
@@ -434,7 +434,8 @@ fn atmosphere(end: vec3f, eye: vec3f, distance_to_eye: f32, jitter: f32) -> Tran
         let v=min((f32(i)+1.0)/steps,1.0);
         let along=f32(i)*step_len*(1.0-bias*(1.0-u));
         let width=span*(v-u)*(1.0-bias*(1.0-u-v));
-        let shift=mix(jitter,0.5,0.63*bias);
+        // Rotate the stratified sample per interval to break up grazing bands.
+        let shift=fract(jitter+f32(i)*0.61803399);
         let q=start-eye*(along+width*select(0.5,shift,cloudy));
         let r=length(q);
         let air=air_density(r);
@@ -449,7 +450,7 @@ fn atmosphere(end: vec3f, eye: vec3f, distance_to_eye: f32, jitter: f32) -> Tran
             if water.x+water.y>0.0 {
                 let light=cloud_light(q,false);
                 let day=smoothstep(-0.19,0.43,dot(q,sun_layer.xyz));
-                let bounce=(vec3f(0.28)+0.17*env.sky.rgb)*(0.02+day)*(0.38+0.62*smoothstep(1.021,1.048,r));
+                let bounce=(vec3f(0.22)+0.15*env.sky.rgb)*(0.02+day)*(0.38+0.62*smoothstep(1.021,1.048,r));
                 let direct=sunlight*(phase*light*1.42)*(1.0-0.5*close*(1.0-light));
                 source+=water.x*(bounce+direct)+water.y*(0.45*bounce+0.29*direct);
                 extinction+=water.x+water.y;
@@ -800,7 +801,7 @@ fn fragment(in: VertexOutput) -> @location(0) vec4f {
     if layer>4.5 {return corona(offset,eye);}
     if layer>3.5 {return vec4f(photosphere(p,eye),1.0);}
     if layer>2.5 {return vec4f(sky(-eye),1.0);}
-    let jitter=0.13+0.74*fract(52.982*fract(dot(in.position.xy,vec2f(0.06711056,0.00583715))));
+    let jitter=fract(52.982*fract(dot(in.position.xy,vec2f(0.06711056,0.00583715))));
     if layer>1.5 {
         let air=atmosphere(offset,eye,length(view.world_position-pos)/center_radius.w,jitter);
         let tr=air.transmission;

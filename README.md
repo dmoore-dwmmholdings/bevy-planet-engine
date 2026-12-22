@@ -18,7 +18,7 @@ The first build compiles Bevy. Each executable embeds its shader and generates i
 
 | Launch from the repository root | What opens |
 | --- | --- |
-| `cargo run --locked -p cinematic` | A 70-second loop with seven camera moves, including an alien planet |
+| `cargo run --locked -p cinematic` | A [two-minute tour](docs/cinematic.md) with twelve shots, from the coast to Earthrise |
 | `cargo run --locked -p sandbox` | Orbit Workshop, an interactive solar system |
 | `cargo run --locked` | Planet and moon viewer with a live generator, altitude and tilt controls |
 | `cargo run --locked --example flat` | A [flat 3D game world](docs/flat.md) with streaming terrain and a standalone sky option |
@@ -199,9 +199,9 @@ fn orbit(mut commands: Commands, gravity: Res<Gravity>) {
 
 ## Cinematic tour
 
-![Procedurally generated star with granulation and corona](docs/sun.png)
+[![The twelve cinematic shots in playback order](docs/cinematic.png)](docs/cinematic.md)
 
-The [cinematic project](demos/cinematic) starts automatically. Space pauses, and the left and right arrows change shots. To capture the star, run `cargo run --locked -p cinematic -- --time 34 --capture sun.png`. The [stellar rendering notes](docs/stars.md) trace granulation, limb darkening and sunspots to their sources and describe the visual approximations.
+The [cinematic project](demos/cinematic) starts automatically. Space pauses, and the left and right arrows change shots. Jump to Earthrise with `cargo run --locked -p cinematic -- --time 50`. See the [shot list and capture guide](docs/cinematic.md) for the cloud passes, storm and wide view. The [stellar rendering notes](docs/stars.md) trace granulation, limb darkening and sunspots to their sources and describe the visual approximations.
 
 ## Orbit Workshop
 

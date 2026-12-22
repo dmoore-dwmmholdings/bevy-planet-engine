@@ -10,6 +10,7 @@ use bevy_planet_engine::{PlanetPlugin, SkySettings, Starfield};
 pub struct Playback {
     pub time: f32,
     pub capture: Option<String>,
+    pub queue: std::collections::VecDeque<(f32, String)>,
     pub paused: bool,
     pub editor: bool,
 }
@@ -85,23 +86,28 @@ fn tick(
 }
 fn capture(
     mut commands: Commands,
-    playback: Res<Playback>,
+    mut playback: ResMut<Playback>,
     mut frame: Local<u32>,
     lod: Query<&bevy_planet_engine::TerrainLod>,
     rivers: Query<&bevy_planet_engine::Rivers>,
 ) {
-    let Some(path) = &playback.capture else {
+    if playback.capture.is_none() {
         return;
-    };
+    }
     if lod.iter().any(|l| l.pending()) || rivers.iter().any(|r| r.pending()) {
         *frame = 0;
         return;
     }
     *frame += 1;
-    if *frame == 90 {
-        let path = path.clone();
+    // With synchronous compilation and all mesh jobs settled, wait for
+    // the render world to catch up before advancing the capture queue.
+    if *frame == 16 {
+        *frame = 0;
+        let path = playback.capture.take().unwrap();
         commands.spawn(Screenshot::primary_window()).observe(
-            move |shot: On<ScreenshotCaptured>, mut exit: MessageWriter<AppExit>| {
+            move |shot: On<ScreenshotCaptured>,
+                  mut exit: MessageWriter<AppExit>,
+                  mut playback: ResMut<Playback>| {
                 let img = shot.image.clone().try_into_dynamic().unwrap().into_rgb8();
                 // Exclude the control panels from the render smoke test.
                 let (lo, hi) = img
@@ -111,7 +117,12 @@ fn capture(
                     .fold((255u8, 0u8), |(lo, hi), g| (lo.min(g), hi.max(g)));
                 assert!(hi - lo >= 12, "Empty scene, check shader startup");
                 img.save(&path).unwrap();
-                exit.write(AppExit::Success);
+                if let Some((time, next)) = playback.queue.pop_front() {
+                    playback.capture = Some(next);
+                    playback.time = time;
+                } else {
+                    exit.write(AppExit::Success);
+                }
             },
         );
     }

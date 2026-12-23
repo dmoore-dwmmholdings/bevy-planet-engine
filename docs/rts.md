@@ -1,5 +1,7 @@
 # An interplanetary RTS in Bevy
 
+![A cyan courier above the Moon after a transfer from the planet](rts.png)
+
 Run `cargo run --locked --example rts` from the repository root. Click on either world. A courier crosses to the selected site, then follows the rotating surface. Cyan indicates solid ground and orange indicates water. Click again during the transfer to redirect it.
 
 The [example](../examples/rts.rs) uses a simple arc to preview an order. The game decides where ships may fly, where units may land and how to avoid obstacles. The library supplies the terrain, coordinates and environmental queries.

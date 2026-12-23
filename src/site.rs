@@ -1,8 +1,9 @@
-//! Stable coordinates for selection, unit placement and orders.
+//! Picking and sampling locations on a rotating body.
 use crate::{Body, BodyKind, CelestialBody, SurfaceSampler};
 use bevy::prelude::*;
 
-/// An intersection with a body's reference sphere. Sort hits by distance for picking.
+/// Where a ray crosses the reference sphere. If several bodies overlap in the
+/// view, the nearest crossing has the smallest [`Self::distance`].
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct MapHit {
     /// Distance along the original ray in world units.
@@ -13,9 +14,9 @@ pub struct MapHit {
 
 /// A terrain sample in units of the nominal body radius.
 ///
-/// Store the owning entity and direction in an order. Resample after changing
-/// terrain. A child transform computed with [`Self::local_position`] follows
-/// the body without resampling when the planet rotates or moves.
+/// For a marker that stays on the same hill as the planet turns, make it
+/// a child of the planet and set its translation with [`Self::local_position`].
+/// If the terrain changes, sample the same direction again to find the new height.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SurfaceSite {
     /// Direction from the center in body space.
@@ -37,8 +38,9 @@ impl SurfaceSite {
         *self.direction * (radius * self.radius() + clearance)
     }
 
-    /// Shortest reference-sphere arc length to a destination on this body.
-    /// This ignores obstacles and relief. Interpolate directions with [`Dir3::slerp`].
+    /// Distance along the shortest arc between two directions on a sphere.
+    /// The result uses the same units as `radius` and ignores elevation changes.
+    /// Interpolate along the arc with [`Dir3::slerp`].
     pub fn arc_distance(self, destination: Dir3, radius: f32) -> f32 {
         radius * self.direction.angle_between(*destination)
     }
@@ -46,7 +48,7 @@ impl SurfaceSite {
 
 impl CelestialBody {
     /// Build a CPU terrain cache for this body, or return `None` for a star.
-    /// Reuse the result across units and ticks until the terrain recipe changes.
+    /// Reuse the sampler until you change the terrain settings.
     pub fn sampler(&self) -> Option<SurfaceSampler> {
         match self.kind {
             BodyKind::Planet(w) => Some(w.sampler(Body::Planet)),
@@ -55,12 +57,26 @@ impl CelestialBody {
         }
     }
 
-    /// Project a world ray onto the nominal sphere for strategic map orders.
+    /// Find the point on the reference sphere under a camera ray.
     ///
-    /// Returns the nearest forward crossing, including the exit for an interior
-    /// origin. Handles parent transforms and uniform scale. A singular transform
-    /// or a miss returns `None`. Mountains and waves do not affect the hit.
-    /// For close terrain interactions, raycast the displaced mesh instead.
+    /// The returned direction turns with the body. You can pass it straight
+    /// to [`SurfaceSampler::site`] to find the ground beneath that point.
+    ///
+    /// ```
+    /// use bevy::prelude::*;
+    /// use bevy_planet_engine::prelude::*;
+    ///
+    /// let body = CelestialBody::planet(42, 2.0, 1.0);
+    /// let pose = GlobalTransform::from_translation(Vec3::X * 5.0);
+    /// let ray = Ray3d::new(Vec3::new(5.0, 0.0, 8.0), Dir3::NEG_Z);
+    /// let hit = body.map_hit(&pose, ray).unwrap();
+    /// assert_eq!(hit.distance, 6.0);
+    /// assert_eq!(hit.direction, Dir3::Z);
+    /// ```
+    ///
+    /// A ray that starts inside the sphere hits the far side. A miss or a
+    /// singular transform returns `None`. At close range, raycast the mesh
+    /// if the outline of a mountain matters to the result.
     pub fn map_hit(&self, pose: &GlobalTransform, ray: Ray3d) -> Option<MapHit> {
         let frame = pose.affine();
         if frame.matrix3.determinant() == 0. {

@@ -1,11 +1,15 @@
-//! Seeded worlds for Bevy 0.20 games.
+//! Generate planets, moons and stars from a seed in Bevy.
 //!
-//! Start with [`PlanetPlugin`] for spherical worlds. It registers embedded
-//! shaders and creates visual children under your [`CelestialBody`] entities.
-//! The game supplies its own camera, input, simulation and lighting for ordinary
-//! Bevy meshes. No external asset directory is required by the engine.
+//! A [`World`] holds everything you need to recreate a landscape. You can turn it
+//! into a [mesh](World::mesh), [sample](World::sampler) the height of the ground
+//! or let [`PlanetPlugin`] render it with water and an atmosphere. All three paths
+//! use the same terrain generator.
 //!
-//! # A planet in a game
+//! # Render a planet
+//!
+//! This small app opens on a chain of islands. If you're adding a planet to an
+//! existing scene, register the plugin after Bevy's default plugins and use your
+//! own camera. The [`Starfield`] is optional.
 //!
 //! ```no_run
 //! use bevy::prelude::*;
@@ -14,60 +18,80 @@
 //! fn main() {
 //!     App::new()
 //!         .add_plugins((DefaultPlugins, PlanetPlugin))
-//!         .add_systems(Startup, |mut commands: Commands| {
-//!             commands.spawn((Camera3d::default(), Transform::from_xyz(0., 0., 4.)));
-//!             commands.spawn(Starfield);
-//!             commands.spawn(CelestialBody::planet(42, 1., 1.));
-//!         })
+//!         .add_systems(Startup, setup)
 //!         .run();
+//! }
+//!
+//! fn setup(mut commands: Commands) {
+//!     let world = Preset::Lagoon.world(42);
+//!     commands.spawn(CelestialBody::new(BodyKind::Planet(world), 1.0, 1.0));
+//!     commands.spawn(Starfield);
+//!     commands.spawn((Camera3d::default(), Transform::from_xyz(0.0, 0.0, 4.0)));
 //! }
 //! ```
 //!
-//! # From map orders to surface positions
+//! The two numbers after the planet specify its radius and mass. The plugin
+//! attaches the surface and sky to the [`CelestialBody`] entity, so moving or
+//! rotating that entity carries the whole planet with it.
 //!
-//! Pick the nearest [`CelestialBody::map_hit`] from the camera ray. Store a
-//! stable game ID and a body-local direction for each destination. After a
-//! load, resolve that ID to a fresh entity. Use one [`SurfaceSampler`] per
-//! terrain recipe, even if many units share the surface.
+//! # Keep the islands and change the climate
+//!
+//! [`Preset::world`] gives you a starting point. Here the islands keep their
+//! shape while the sky turns peach and the clouds thin out. You can try this
+//! before spawning the planet or edit the [`CelestialBody::kind`] on an existing
+//! entity.
+//!
+//! ```
+//! use bevy_planet_engine::prelude::*;
+//!
+//! let mut world = Preset::Lagoon.world(42);
+//! let original = world;
+//! world.profile.sky = 0xffaa75;
+//! world.profile.clouds = 0.25;
+//! assert!(world.same_landscape(&original));
+//!
+//! world.sea_level += 0.002;
+//! assert!(!world.same_landscape(&original));
+//! ```
+//!
+//! The sea level change floods low ground, so the plugin rebuilds the mesh.
+//! For finer control over landforms, colors and climate, see [`Profile`].
+//!
+//! # Find the waterline
+//!
+//! Think of a direction as a pin on a globe. It always points from the center
+//! toward the same place on the surface, even as the globe turns. A
+//! [`SurfaceSampler`] lets you measure the terrain at that point without a camera
+//! or renderer.
 //!
 //! ```
 //! use bevy::prelude::*;
 //! use bevy_planet_engine::prelude::*;
 //!
-//! let recipe = Preset::Lagoon.world(17);
-//! let body = CelestialBody::new(BodyKind::Planet(recipe), 20., 5.);
-//! let terrain = body.sampler().unwrap();
-//! let pose = GlobalTransform::from_translation(Vec3::X * 100.);
-//! let ray = Ray3d::new(Vec3::new(100., 0., 50.), Dir3::NEG_Z);
-//! let hit = body.map_hit(&pose, ray).unwrap();
-//! let site = terrain.site(hit.direction);
-//! let local = site.local_position(body.radius, 0.05);
-//! let world_position = pose.transform_point(local);
-//! assert_eq!(hit.distance, 30.);
-//! assert!(world_position.z >= 20.);
-//! let conditions = recipe.weather(30.).sample(site.direction);
-//! assert!((0.0..=1.0).contains(&conditions.storm));
+//! let world = Preset::Lagoon.world(42);
+//! let terrain = world.sampler(Body::Planet);
+//! let site = terrain.site(Dir3::Z);
+//! let depth_m = site.depth * world.profile.water.radius_m;
+//!
+//! assert!(depth_m >= 0.0);
+//! assert_eq!(site.radius(), terrain.radius(Dir3::Z));
 //! ```
 //!
-//! Use the local translation for a unit parented to the body. Use the
-//! transformed position for an independent ship. Keep strategic coordinates
-//! in your own high-precision frame and project to nearby Bevy coordinates
-//! before picking or rendering. Terrain queries ignore camera detail changes.
+//! [`SurfaceSite::depth`] measures down from mean sea level. For the waves
+//! passing overhead, evaluate [`World::ocean`] at the time you want and call
+//! [`Ocean::sample`] with the same direction. [`World::weather`] gives you a
+//! snapshot of the storms at that time.
 //!
-//! # Choose a subsystem
+//! # Explore further
 //!
-//! | Goal | Entry points |
-//! | --- | --- |
-//! | Customize geography and biomes | [`Preset::world`], [`Profile`], [`Terrain`] |
-//! | Set the clock and query weather | [`SkySettings`], [`World::weather`], [`WeatherFrame::sample`] |
-//! | Query water and rivers | [`World::ocean`], [`Ocean::sample`], [`RiverNetwork`] |
-//! | Budget close views | [`LodSettings`], [`IgnoreTerrainLod`] |
-//! | Opt into fixed-step gravity | [`GravityPlugin`], [`GravityMember`], [`Velocity`] |
-//! | Stream an XZ terrain grid | [`FlatTerrainPlugin`], [`FlatWorld`], [`FlatTerrain::sample`] |
-//! | Draw a side-scrolling world | [`Landscape2dPlugin`], [`Landscape2d::sample`] |
-//!
-//! See the [playable RTS example](https://github.com/dmoore-dwmmholdings/bevy-planet-engine/blob/main/examples/rts.rs)
-//! for input, multiple bodies and moving units.
+//! * To find the point under the cursor, pass a camera ray to
+//!   [`CelestialBody::map_hit`] and sample the resulting [`MapHit::direction`].
+//! * For a close flight over the surface, tune [`LodSettings`]. You can exclude
+//!   a second camera from refinement by adding [`IgnoreTerrainLod`].
+//! * To put a moon in orbit, add [`GravityPlugin`] and give each participating
+//!   body a [`GravityMember`]. A body with [`Velocity`] moves under gravity.
+//! * For a landscape that extends across a plane, use [`FlatTerrainPlugin`].
+//!   [`Landscape2dPlugin`] draws a side view on a 2D camera.
 #![warn(missing_docs)]
 mod flat;
 mod flat_render;
@@ -103,7 +127,8 @@ pub use physics::{Gravity, GravityMember, GravityPlugin, Velocity};
 pub use plugin::{PlanetPlugin, SkySettings, Starfield};
 pub use site::{MapHit, SurfaceSite};
 
-/// Spherical gameplay types. The generator is aliased to avoid shadowing Bevy's ECS World.
+/// Common types for spherical worlds. Import this alongside Bevy's prelude.
+/// The generator's [`crate::World`] is available here as `PlanetWorld`.
 pub mod prelude {
     pub use crate::{
         Body, BodyKind, CelestialBody, Gravity, GravityMember, GravityPlugin, IgnoreTerrainLod,
@@ -114,7 +139,7 @@ pub mod prelude {
 
 use bevy::prelude::*;
 
-/// Recipe carried by a [`CelestialBody`]. Change this to regenerate the visuals.
+/// The kind of body to generate and the settings that determine its appearance.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum BodyKind {
     /// Terrain, atmosphere, water and weather.
@@ -125,7 +150,7 @@ pub enum BodyKind {
     Sun(Star),
 }
 
-/// Display temperature controls tint. Activity controls sunspot coverage.
+/// A star's temperature determines its color. Increase its activity to add sunspots.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Star {
     /// Pattern seed for surface granulation and spots.
@@ -145,13 +170,17 @@ impl Default for Star {
     }
 }
 
-/// Put physics components on this root. Generated visuals are separate children.
+/// The root entity's description of a planet, moon or star.
+///
+/// Attach your own components to this entity. [`PlanetPlugin`] can replace
+/// the meshes beneath it when you edit the terrain, leaving your components
+/// and any children you added in place.
 #[derive(Component, Clone, Copy, Debug, PartialEq)]
 #[require(Transform, Visibility)]
 pub struct CelestialBody {
     /// Generation recipe for this body.
     pub kind: BodyKind,
-    /// Nominal sphere collider radius in game units.
+    /// Radius in scene units before terrain displacement or transform scaling.
     pub radius: f32,
     /// Nonnegative mass in game units. Used for gravity and tidal ratios.
     pub mass: f32,
@@ -159,7 +188,12 @@ pub struct CelestialBody {
     pub subdivisions: u16,
 }
 impl CelestialBody {
-    /// Create a root from a custom recipe. Panics for a nonpositive radius, negative mass or nonfinite inputs.
+    /// Describe a body with a custom planet, moon or star configuration.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the radius or mass is nonfinite, the radius is zero or
+    /// negative, or the mass is negative.
     pub fn new(kind: BodyKind, radius: f32, mass: f32) -> Self {
         assert!(radius.is_finite() && radius > 0.0 && mass.is_finite() && mass >= 0.0);
         Self {

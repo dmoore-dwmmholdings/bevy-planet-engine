@@ -1,6 +1,6 @@
 # Side-view terrain for Bevy
 
-`Landscape2d` generates a continuous ground profile over horizontal X. It uses the same world settings, seeded noise functions and color palettes as the 3D engine. It generates its own side-view landforms, so a given X does not correspond to a longitude on the spherical planet.
+In a side view, the ground is a line you can follow from left to right. Give `Landscape2d` an X coordinate and it returns the height and slope of the same ground you see on screen. The landscape uses the 3D generator's seeded noise, climate settings and colors, with its own terrain profile along the X axis.
 
 ## Add the renderer to a game
 
@@ -52,7 +52,9 @@ assert_eq!(left.last(), right.first());
 
 ## Lighting and weather
 
-Each camera has its own clock. Choose a start phase with `day` (0 midnight, 0.25 sunrise, 0.5 noon, 0.75 sunset). A day takes 240 seconds by default. Set `day_length = 0.` for fixed lighting with moving clouds and water. For a replay or networked clock set `animate = false` and assign `seconds` yourself. `daylight_phase()` returns the current phase.
+A day lasts 240 seconds by default. Set `day` to 0 for midnight, 0.25 for sunrise, 0.5 for noon or 0.75 for sunset. Each camera has its own clock, and `daylight_phase()` tells you where it is in the cycle.
+
+To hold the light at sunset while the clouds and water keep moving, set `day = 0.75` and `day_length = 0.0`. For a replay, set `animate = false` and supply `seconds` yourself.
 
 Edit `world.profile` at runtime. Sky color is packed sRGB. Density, cloud amount, haze and wind affect the sky and aerial perspective. Weather speed and drift drive the cloud field. The 2D atmosphere uses stylized sky gradients, drifting procedural clouds and haze between parallax layers. It does not simulate the 3D globe's storm tracks, river network or tidal forces.
 

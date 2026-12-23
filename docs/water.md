@@ -1,5 +1,7 @@
 # Rivers, waves and tides
 
+The shoreline changes on several timescales. A crest passes in seconds, the tide moves the waterline as the moon travels overhead, and rain upstream feeds rivers that empty into the sea. You can [sample the ocean](#scale-and-sampling) or [follow a river downstream](#drainage-and-water-balance) without rendering either one.
+
 ## Research and implementation
 
 | Paper | What the engine uses |
@@ -12,7 +14,9 @@
 
 ## Scale and sampling
 
-`World.profile.water` holds the physical calibration. The compact demo world has a 100 km radius, 9.81 m/s² surface gravity and a 10 m/s reference wind. These are independent game parameters. Changing a root's display scale does not stretch a 50 m wave into a 100 m wave in physical units. Set the radius to 6,371,000 m for an Earth-sized globe. At the same camera altitude in radii many wavelengths will then fall below a pixel.
+Set the physical size of the ocean with `world.profile.water.radius_m`. The demo planet has a radius of 100 km, a surface gravity of 9.81 m/s² and a reference wind speed of 10 m/s. You can change each independently.
+
+Try setting the radius to 6,371,000 m, about the size of Earth. A wave that's 50 m long now covers a much smaller fraction of the globe. From the same orbital view it may occupy less than one pixel. Scaling the planet's Bevy transform leaves those physical measurements alone.
 
 The 64 wave modes span 0.62 to 8 times the peak angular frequency of a Pierson–Moskowitz spectrum. The peak frequency in cycles per second is 0.13 g/U, where U is the reference wind times the magnitude of the weather wind multiplier. Each mode uses deep-water dispersion ω² = gk. Its local phase follows signed great-circle distance, and its amplitude comes from integrating a logarithmic frequency bin. Successive frequencies sample different directions around the prevailing wind, with a wider spread for short waves. The world seed determines the phases and directions. Wave phases advance in real seconds. Wind below 0.5 m/s turns the wind sea off. The model assumes fully developed wind waves and omits refraction, bathymetric shoaling and a breaking-wave solver. Foam is a visual approximation.
 
@@ -34,7 +38,9 @@ let water = ocean.sample(Dir3::Z);
 let surface_radius = 1.0 + water.elevation_m() / ocean.scale.x;
 ```
 
-The CPU query returns free-surface height in meters, wave velocity in m/s along the radial direction, and a local normal. Use the same body-relative tide sources as the renderer. Check land depth separately. The terrain sampler and physics colliders retain mean sea level. Filtered displacement and shading can differ from the full wave sum.
+The sample gives you the water height in meters, its radial velocity in m/s and the local surface normal. To match the renderer, supply the same tide sources in the planet's coordinate system. Check `SurfaceSite::depth` separately because the wave calculation extends across dry land.
+
+Terrain queries and colliders use mean sea level. The full wave sum can also differ slightly from the image because the shader filters out waves too small to see.
 
 ## Drainage and water balance
 

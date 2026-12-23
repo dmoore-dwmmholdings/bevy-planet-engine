@@ -50,32 +50,44 @@ pub enum Preset {
     Lagoon,
 }
 
-/// Available recipes in palette order.
+/// The terrain, climate and appearance of a [`World`].
+///
+/// Start with [`Preset::world`] and change the settings you care about.
+/// For example, switching just the palette gives the Lagoon islands the
+/// colors of a frozen coast without moving the shoreline.
+///
+/// ```
+/// use bevy_planet_engine::{Preset, Terrain};
+///
+/// let mut world = Preset::Lagoon.world(42);
+/// world.profile.palette = Preset::Frozen;
+/// assert_eq!(world.profile.terrain, Terrain::Islands);
+/// ```
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Profile {
-    /// Editable controls for generation, climate and rendering.
+    /// The landforms to generate, such as islands, dunes or volcanic cones.
     pub terrain: Terrain,
-    /// Palette choice, independent of the landform generator.
+    /// Colors for water, shore, vegetation, rock and ice. See [`Preset::colors`].
     pub palette: Preset,
-    /// Geometry generator, independent of [`Self::palette`].
+    /// Scales the height of mountains and the depth of basins. The default is 1.
     pub relief: f32,
-    /// Vertical displacement multiplier.
+    /// Higher values pack smaller landforms into the same area.
     pub frequency: f32,
-    /// Offsets in normalized climate space.
+    /// Climate offset. Higher values raise the snow line.
     pub temperature: f32,
-    /// Spatial frequency multiplier. Higher values produce smaller features.
+    /// Humidity offset. Higher values favor vegetation and stronger storms.
     pub moisture: f32,
-    /// Packed sRGB, e.g. 0x51cfff.
+    /// Sky color packed as sRGB, for example `0x5eafff` for a blue sky.
     pub sky: u32,
-    /// Offset applied to the local moisture field.
+    /// Scales atmospheric scattering. Zero removes the haze while keeping the clouds.
     pub density: f32,
-    /// Atmospheric scattering multiplier.
+    /// Overall cloud cover, from 0 to 2. Set to zero to clear all three layers.
     pub clouds: f32,
-    /// Overall cloud amount, from zero to two.
+    /// Wind, storm intensity, haze and the density of each cloud layer.
     pub weather: crate::WeatherSettings,
-    /// Storm evolution, wind and cloud layers.
+    /// Physical scale, surface gravity, sea wind, tides and river runoff.
     pub water: crate::WaterSettings,
-    /// Strength of small-scale displacement and material texture.
+    /// Strength of fine surface features such as sand ripples and ice cracks.
     pub roughness: f32,
 }
 impl Default for Profile {
@@ -98,7 +110,7 @@ impl Default for Profile {
 }
 
 impl Preset {
-    /// Wave spectrum, physical scale and runoff.
+    /// The six starting worlds, in palette order.
     pub const ALL: [Self; 6] = [
         Self::Temperate,
         Self::Desert,

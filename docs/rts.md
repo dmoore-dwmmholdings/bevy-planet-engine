@@ -1,31 +1,36 @@
-# An interplanetary RTS in Bevy
+# Example · An interplanetary RTS in Bevy
 
-![A cyan courier above the Moon after a transfer from the planet](rts.png)
+A courier leaves a planet for a spot on its moon. While the courier is in flight, the moon keeps turning. How do you make sure the courier arrives over the crater you clicked?
 
-Run `cargo run --locked --example rts` from the repository root. Click on either world. A courier crosses to the selected site, then follows the rotating surface. Cyan indicates solid ground and orange indicates water. Click again during the transfer to redirect it.
+Run the [courier example](../examples/rts.rs) from the repository root.
 
-The [example](../examples/rts.rs) uses a simple arc to preview an order. The game decides where ships may fly, where units may land and how to avoid obstacles. The library supplies the terrain, coordinates and environmental queries.
+```sh
+cargo run --locked --example rts
+```
 
-## Keep the right data in each frame
+Click either world to send the courier there. Click again in midair to change its destination. The marker turns cyan over dry ground and orange over water. Leave it on the moon for a few seconds and watch it follow the surface.
 
-| Lifetime | Data | Why |
-| --- | --- | --- |
-| Save file or network order | Stable body ID, generation recipe and local unit direction | The destination survives rotation, translation and camera changes. Resolve IDs to current Bevy entities after loading. |
-| One terrain revision | One `SurfaceSampler` per shared recipe and body kind | Plate sites and crater lookup tables can serve every unit. |
-| One simulation tick | Weather frame, ocean state and transforms | Sample the same time for all units on that body. |
-| One view | Camera, render layers and detail budget | Zoom and minimap changes leave orders intact. |
+![The cyan courier above its landing site on the Moon](rts.png)
 
-The spherical generator uses right-handed Bevy coordinates. Keep bodies at positive uniform scale, ideally one. In a large system, keep authoritative positions in a higher-precision game frame, subtract a common local origin in that frame and then convert to Bevy transforms. Rebase all rendered bodies, cameras and units together. The renderer and built-in gravity use single-precision positions.
+## Remember a place on a moving world
 
-## Issue an order
+A point in scene coordinates is already out of date by the time the courier arrives. Instead, the example stores the body and a direction from its center. Imagine drawing a line from the moon's core through the crater. That line turns with the moon, so the direction stays the same in the moon's own coordinates.
 
-1. Use `camera.viewport_to_world(camera_transform, cursor)` to get a world ray. Restrict the query to player-visible destinations, including the game's fog-of-war rules.
-2. For each candidate, call `body.map_hit(global_transform, ray)`. Choose the smallest hit distance. This targets the nominal sphere, so silhouettes and mountains can differ at close range.
-3. Store the target's ID and `hit.direction`. The direction is already in rotating body space.
-4. Resolve the order with `sampler.site(direction)`. Multiply `site.elevation` and `site.depth` by `body.radius` for game units. A moon crater can have negative elevation and still be dry.
-5. Place an attached unit at `site.local_position(body.radius, clearance)` as a child of the body root. For a free ship, transform that local point with the body's `GlobalTransform::transform_point`. Use propagated transforms after `TransformSystems::Propagate` when reading a moving hierarchy.
+When you click, the example uses `Camera::viewport_to_world` to cast a ray through the cursor. Each body's `map_hit` returns the distance to its reference sphere and a direction in local coordinates. The closest hit wins. In a game with fog of war, filter out destinations the player can't see before you compare the hits.
 
-For ground movement along an unobstructed great circle, interpolate local directions and resample heights along the route.
+The reference sphere works well at this scale. If you're picking a spot on the near side of a mountain, use a raycast against the displaced mesh to follow its silhouette.
+
+## Follow the destination
+
+Each frame, the courier looks up the destination with `sampler.site(direction)`. The site tells you the elevation of the ground and the depth of the water in fractions of the body's radius. A crater can lie below the moon's nominal radius and still be dry, so check `depth` when you need to know whether there's water.
+
+The example calls `site.local_position(body.radius, clearance)` to leave a little space above the surface. For a building fixed to the ground, use that position as the translation of a child of the body. The courier flies independently, so it needs the destination in world coordinates. The example uses the body's own transform because both worlds are roots. For a nested body, use `GlobalTransform::transform_point` after `TransformSystems::Propagate`.
+
+The flight is a simple arc that shows where the order leads. Your movement system decides which routes are safe and where a craft can land.
+
+## Travel along the ground
+
+To move across one world, interpolate along the shortest arc between two directions and sample the terrain under each new position. This step assumes the route is clear.
 
 ```rust
 use bevy::prelude::*;
@@ -46,16 +51,20 @@ fn step(
 }
 ```
 
-Use the returned direction for the next tick. A navigation graph can score samples using water depth, local slope or `world.weather(seconds).sample(direction).storm`. Pin the generator version when replaying saved orders. Cross-platform bitwise lockstep is unverified.
+Pass the returned direction into the next step. If the route needs to go around water or steep slopes, use those samples to assign travel costs in your navigation graph. You can also factor in storms with `world.weather(seconds).sample(direction).storm`.
 
-## Integrate the simulation
+## From two worlds to a solar system
 
-- **Physics.** Put your rigid body, controller or collider on the root. The nominal radius is suitable for broad-phase checks. Use a local terrain collider or sample the terrain for precise landings. Mesh triangles, procedural heights and animated water can differ. Choose a single writer for transforms.
-- **Gravity.** Optional `GravityPlugin` uses fixed-step pairwise acceleration for roots carrying `GravityMember`. Add `Velocity` for moving bodies. Keep members in a common coordinate system. For many ships, use your game's movement system. The pairwise solver scales quadratically and omits collisions.
-- **Weather and water.** Set `SkySettings.animate = false` and supply game seconds when the simulation owns the clock. Reuse one `world.weather(seconds)` and `world.ocean(seconds)` per body per tick. Add the same tide sources to a CPU ocean prediction as the renderer uses. [Water units](water.md) are meters and seconds.
-- **Regeneration.** Keep units on the body root, outside the visual meshes. Updating the recipe can replace those meshes. Refresh the gameplay sampler when geometry changes, including seed, sea level, relief, landform, roughness, frequency or lunar impacts. For many planets, spawn nearby visual bodies incrementally and store distant planets as simulation data. Initial meshes are synchronous.
-- **Cameras.** Put `RenderLayers` on the root. Generated meshes follow the root's layers. Assign layers separately to game-owned units. Add `IgnoreTerrainLod` to the minimap camera. The nearest eligible active camera drives each body's close mesh. Set `LodSettings.levels = 0` to keep only base meshes.
+**Share terrain data.** One `SurfaceSampler` can serve every unit on a world. Refresh it when you change the terrain, including the seed, sea level, relief, landform, frequency, roughness or lunar impacts. Keep units attached to the body itself so rebuilding the visual mesh leaves them in place. Generating the initial mesh takes place synchronously, so it helps to bring nearby worlds into view gradually.
 
-## Next references
+**Keep a common clock.** If the simulation controls time, turn off `SkySettings.animate` and supply `SkySettings.seconds` yourself. Calculate the weather and ocean once per body per tick. For tides, give the CPU model the same moon and star positions and mass ratios the renderer uses. The [water guide](water.md) explains the conversion to meters.
 
-[API documentation](https://docs.rs/bevy-planet-engine) · [Terrain and physics](../GUIDE.md#add-to-a-game) · [Weather](weather.md) · [Water](water.md)
+**Choose what moves each body.** The optional `GravityPlugin` attracts bodies in pairs. Add `GravityMember` to a stationary source and give moving bodies a `Velocity` as well. Cost grows quadratically with the number of participants. The solver leaves collisions to you, so a large fleet may be better served by your own movement and physics systems.
+
+**Separate the views.** The closest eligible camera drives surface refinement. Put `IgnoreTerrainLod` on the minimap camera to leave that decision to the main view. Generated meshes inherit the body's `RenderLayers`. Assign layers to your own units separately.
+
+**Save a destination.** Store a stable body ID, generation settings and a local direction. Resolve the ID to a new Bevy entity when you load the game. Pin the generator version for replays. Cross-platform bitwise lockstep hasn't been verified.
+
+At astronomical distances, keep positions in a higher-precision coordinate system. Subtract a common origin before converting them into Bevy's single-precision transforms. Shift the cameras, bodies and units together so a click still lines up with the world on screen.
+
+[API reference](https://docs.rs/bevy-planet-engine) · [Terrain and physics](../GUIDE.md#add-to-a-game) · [Weather](weather.md) · [Water](water.md)

@@ -64,11 +64,9 @@ pub struct Conditions {
 /// A snapshot of the moving pressure systems and visual cloud settings for one planet.
 #[derive(ShaderType, Debug, Default, Clone, Copy, PartialEq)]
 pub struct WeatherFrame {
-    // Each system carries a unit center and a normalized intensity.
-    /// Body-local centers in XYZ and normalized strengths in W.
+    /// Each storm has a center direction in XYZ and a strength from 0 to 1 in W.
     pub systems: [Vec4; 4],
-    // Weather seconds, signed wind displacement, haze multiplier, cloud amount.
-    /// Weather time, wind displacement, aerosol density and cloud amount.
+    /// Weather time in seconds, wind displacement in radians, haze and cloud cover.
     pub state: Vec4,
     /// Low, middle and high extinction multipliers and nominal base altitude.
     pub layers: Vec4,
@@ -107,9 +105,10 @@ impl World {
 }
 
 impl WeatherFrame {
-    /// The center is calm. The eyewall receives the strongest precipitation.
-    /// Keep the radial envelopes in sync with storm_field in surface.wesl.
+    /// Estimate storm strength and precipitation at a point on the planet.
+    /// Rain peaks in the ring around a storm's calm center.
     pub fn sample(&self, direction: Dir3) -> Conditions {
+        // Keep the radial envelopes in sync with storm_field in surface.wesl.
         let mut out = Conditions::default();
         for &system in &self.systems {
             let distance = system.truncate().distance(*direction);

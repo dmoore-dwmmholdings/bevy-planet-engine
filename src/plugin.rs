@@ -4,15 +4,22 @@ use crate::{
 };
 use bevy::{camera::visibility::RenderLayers, prelude::*, transform::TransformSystems};
 
-/// Adds rendering only. The host owns the camera, background and physics.
+/// Renders planets, moons and stars in your Bevy scene.
 ///
-/// Install after Bevy's default plugins. Put [`RenderLayers`] on the body root
-/// to control which cameras see its generated children. Use positive uniform
-/// scale. The nearest sun lights each procedural surface. Ordinary game meshes
-/// use the game's lights. Includes [`crate::TerrainLodPlugin`] and [`crate::RiverPlugin`].
+/// Register this once after Bevy's default plugins. It includes
+/// [`crate::TerrainLodPlugin`] and [`crate::RiverPlugin`]. Your app supplies
+/// the camera and can add a [`Starfield`] or choose its own background.
+///
+/// Give each [`CelestialBody`] a positive, uniform scale. If you use
+/// [`RenderLayers`], put them on the body itself. The plugin copies those
+/// layers to the meshes it generates, leaving your own children alone.
+///
+/// The nearest sun lights the planet. If there are no suns, the renderer
+/// uses [`SkySettings::light_direction`]. Other meshes still need Bevy lights.
 pub struct PlanetPlugin;
 
-/// Spawn once to draw a star background of radius 500. Center it on the camera for long trips.
+/// A starry backdrop on a sphere with a radius of 500 scene units.
+/// Keep its center near the camera if you plan to travel farther than that.
 #[derive(Component)]
 #[require(Transform, Visibility)]
 pub struct Starfield;

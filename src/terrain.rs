@@ -19,7 +19,12 @@ pub enum Body {
     Moon,
 }
 
-/// Seed and generation settings. Import as `PlanetWorld` through [`crate::prelude`].
+/// The seed and settings that describe a landscape.
+///
+/// [`crate::Preset::world`] fills in a climate, terrain and sea level for
+/// the seed you supply. You can use [`Self::mesh`] and [`Self::sampler`]
+/// without starting a Bevy app. The [`crate::prelude`] exports this type
+/// as `PlanetWorld` so Bevy's ECS `World` can stay in scope.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct World {
     /// Source seed for repeatable geography and climate.
@@ -249,7 +254,8 @@ impl SurfaceSampler {
         self.site(direction).radius()
     }
 
-    /// Sample a stable gameplay site independently of camera detail and wave animation.
+    /// Measure elevation and mean water depth at a point on the body. Moving
+    /// the camera or advancing the waves leaves this sample unchanged.
     pub fn site(&self, direction: Dir3) -> crate::SurfaceSite {
         let elevation = self.sample(*direction).x;
         crate::SurfaceSite {

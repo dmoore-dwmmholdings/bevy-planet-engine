@@ -1,6 +1,8 @@
 # Cinematic tour
 
-Run `cargo run --locked -p cinematic` from the repository root. The two-minute loop starts immediately. Press **Space** to pause or resume. Use **←** and **→** to jump to the start of the previous or next shot. The camera, rotation and weather all follow the same clock.
+Run `cargo run --locked -p cinematic` from the repository root. The tour takes two minutes, from the first view of the daylight hemisphere to the final pullback with the Moon and Sun in frame. It loops automatically.
+
+Press **Space** to pause or resume, or use **←** and **→** to change shots. When you jump to a different time, the weather and the rotation of each world follow the camera's clock.
 
 ![Twelve frames in playback order, left to right](cinematic.png)
 

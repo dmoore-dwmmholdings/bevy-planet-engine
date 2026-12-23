@@ -1,14 +1,14 @@
-# Bevy Planet Engine guide
+# Exploring a generated world
 
-[Quick start](README.md) · [Game integration](#add-to-a-game) · [RTS example](docs/rts.md) · [Viewer controls](#viewer-controls) · [Verification](#verify)
+[Quick start](README.md) · [Viewer controls](#viewer-controls) · [Using the plugin](#add-to-a-game) · [Examples](#examples) · [Design references](#design-references)
 
-Seeded flat worlds, side-view landscapes, planets, moons and stars for Bevy 0.20. Includes a reusable plugin, an interactive viewer, a hands-free cinematic tour and a solar-system sandbox. Inspired by Sebastian Lague’s [Coding Adventure on procedural moons and planets](https://www.youtube.com/watch?v=lctXaT9pxA0).
+The viewer opens on a planet and its moon. Pick a stretch of coastline from orbit and follow it down to the water. Along the way you can change the weather, raise the mountains or wind the clock back to see the same shore under a different sky.
 
 ![Seed 42 with clouds, sunlit ocean shelves, mountain ranges and a cratered moon](docs/system.png)
 
 ## Run
 
-Install a recent stable Rust toolchain and a graphics driver that supports Bevy’s native renderer. The viewer was tested on Windows with Rust 1.99.1 and Bevy 0.20.1.
+Clone the project and start the viewer with a recent stable Rust toolchain. You'll need a graphics driver that supports Bevy's native renderer. We tested the examples on Windows with Rust 1.99.1 and Bevy 0.20.1.
 
 ```sh
 git clone https://github.com/dmoore-dwmmholdings/bevy-planet-engine.git
@@ -16,40 +16,32 @@ cd bevy-planet-engine
 cargo run --locked
 ```
 
-The first build compiles Bevy. Each executable embeds its shader and generates its own textures. Append `--release` to the Cargo command for optimized dependencies.
+The first build takes a while because Cargo compiles Bevy. Once the window opens, press **2** to center the planet. Drag with the left mouse button to turn the view and scroll toward the coast. As the water fills the frame, drag vertically with the right button to bring the horizon into view.
 
-| Launch from the repository root | What opens |
+If you'd like to see the flight first, run `cargo run --locked -p cinematic`. The [cinematic tour](#cinematic-tour) handles the camera for you.
+
+## Viewer controls
+
+![Looking toward the coast from a clearance of 0.009 radii](docs/coast.png)
+
+| Input | Action |
 | --- | --- |
-| `cargo run --locked -p cinematic` | A [two-minute tour](docs/cinematic.md) with twelve shots, from the coast to Earthrise |
-| `cargo run --locked -p sandbox` | Orbit Workshop, an interactive solar system |
-| `cargo run --locked` | Planet and moon viewer with a live generator, altitude and tilt controls |
-| `cargo run --locked --example flat` | A [flat 3D game world](docs/flat.md) with streaming terrain and a standalone sky option |
-| `cargo run --locked --example landscape` | A [2D side-scrolling landscape](docs/landscape.md) with an animated atmosphere |
-| `cargo run --locked --example minimal` | A [small host game](examples/minimal.rs) using the plugin |
-
-## Build a flat 3D game world
-
-![A temperate coastline on an XZ terrain grid](docs/flat.png)
-
-Use `FlatTerrainPlugin` and attach `FlatWorld::default()` to your perspective `Camera3d`. Chunks load around the camera. Your game can sample heights and normals, build triangle colliders, or use the atmosphere alone by setting `radius` to zero. See the [integration guide](docs/flat.md) and [playable example](examples/flat.rs).
-
-```sh
-cargo run --locked --example flat
-cargo run --locked --example flat -- --preset lagoon --height 69 --pitch -12
-cargo run --locked --example flat -- --sky-only --pitch 22
-```
-
-Use **WASD** to move, **right drag** or **arrow keys** to look around, **Q / E** for altitude and **F** to follow the ground. Keys **1–6** change worlds.
-
-## Build a 2D world
-
-![Side-view terrain and atmosphere in Bevy](docs/landscape.png)
-
-Add `Landscape2dPlugin` to a Bevy game and put `Landscape2d::new(Preset::Temperate.world(42))` on its `Camera2d`. The [integration guide](docs/landscape.md) covers collision geometry, atmosphere controls and the host clock. In the [demo](examples/landscape.rs), use **WASD** to move, **− / +** to zoom, **1–6** to switch worlds and **G** to show a sprite on the sampled ground.
+| G | Toggle the planet generator |
+| R | Locate a sunlit river when a drainage network is available |
+| 1 / 2 / 3 | Frame the pair, the planet or the moon. Press again to reset the camera. |
+| Left drag / wheel | Orbit / zoom. Zooming through the pair view focuses the planet. Select 3 to approach the moon. |
+| Right drag vertically | Tilt from a downward view toward the horizon |
+| P / N | Previous / next seed. Both worlds regenerate in the background. |
+| [ / ] | Lower / raise sea level in steps of 0.2% of planet radius |
+| Left / right arrow | Change the sun direction |
+| C / Space | Toggle clouds / freeze weather and ocean motion |
+| H | Toggle the overlay |
 
 ## Design a planet
 
-Press **G** in the viewer or Orbit Workshop. Pick a starting world, then change its terrain and biome palette independently. Choosing another starting world resets the surface, sea, climate and sky while preserving the seed and crater count. Click a swatch for a different atmosphere. The readout gives the exact sRGB hex value.
+Press **G** in the viewer or Orbit Workshop and choose **Lagoon**. Try changing the palette to **Frozen**. The reefs and islands stay where they are, but ice and rock take on the colors of a colder world. Now switch the terrain to **Glaciers** and watch the shape of the coast change.
+
+Choosing a new starting world resets its surface, sea level, climate and sky. It keeps your seed and crater count. If you find a sky color you like, the readout beside the swatches gives you its exact sRGB hex value.
 
 ![Fungal planet with the interactive generator open](docs/editor.png)
 
@@ -66,9 +58,9 @@ Press **G** in the viewer or Orbit Workshop. Pick a starting world, then change 
 | --- | --- | --- | --- |
 | [![Dunes](docs/desert.png)](docs/desert.png) | [![Ice](docs/frozen.png)](docs/frozen.png) | [![Lava](docs/volcanic.png)](docs/volcanic.png) | [![Reefs](docs/lagoon.png)](docs/lagoon.png) |
 
-Temperature moves the snow line. Moisture changes the balance between dry ground, grass and forest. The shader blends biomes using local moisture, latitude, altitude and slope. Forest canopies and fungal growth are surface patterns. There are no individual plants or trees.
+The snow line moves uphill as you raise the temperature. Add moisture and grass and forest spread into drier areas. The shader also takes latitude, elevation and slope into account, so a steep ridge and a sheltered valley can look quite different. On spherical worlds, the shader paints the canopies and fungal growth directly onto the surface.
 
-For a repeatable combination, pass the preset first and overrides afterward. This example grows fungal biomes on islands under a mint sky.
+You can recreate a combination from the command line. Put the preset first so the options that follow override its defaults. Here the Fungal palette covers a chain of islands under a mint sky.
 
 ```sh
 cargo run --locked -- --planet --editor --preset fungal --terrain islands --sky 39FFD3 --moisture 0.3 --clouds 0.2
@@ -90,7 +82,9 @@ cargo run --locked -- --planet --editor --preset fungal --terrain islands --sky 
 
 ## Explore water
 
-Press **R** in the viewer to find a large sunlit river. Scroll toward a bend to see the current, or start directly over it with `--river --altitude 0.009`. Press **2** to return to orbit. In the planet view the overlay reports the tide and wave at the point directly below the camera. These are predictions for an open water surface even when the camera is over land.
+Once the drainage network is ready, press **R** to jump to a sunlit river. Scroll in until you can see the current bending around the banks. Press **2** to pull back into orbit.
+
+The overlay estimates the tide and wave height directly below the camera. Over land, the numbers tell you how high the open sea would be at that point. To go straight back to the river on your next visit, start the viewer with `--river --altitude 0.009`.
 
 | River current and banks | Wind waves and coastal foam |
 | --- | --- |
@@ -102,7 +96,9 @@ cargo run --locked -- --planet --altitude 0.009 --yaw -15 --tilt 72 --time 36
 cargo run --locked -- --planet --yaw -36 --tilt 83 --altitude 0.009 --sea-wind 16 --clear
 ```
 
-The **Water** section of **G** controls the physical world radius, reference sea wind, tide multiplier and runoff. In Orbit Workshop the radius in the left panel controls the body's size in the scene. The physical radius in the right panel sets the conversion to meters. Weather wind also scales the reference sea wind. Setting sea wind to zero isolates tides. **C** and `--clear` hide the clouds without turning off the underlying weather simulation.
+Open **G → Water** to experiment with the scale of the waves. In Orbit Workshop, the radius on the left sets how large the world looks in the scene. The physical radius on the right tells the water model how many meters that distance represents.
+
+The prevailing wind scales the sea wind you set here. Turn the sea wind down to zero to see the tide on its own. If clouds block your view, press **C** or launch with `--clear`. The underlying weather keeps evolving.
 
 | Viewer flags | Values |
 | --- | --- |
@@ -115,7 +111,7 @@ The viewer moon completes an orbit in four minutes. In a host game the tidal for
 
 ## Watch the weather
 
-In the **G** panel, change haze, cloud cover, wind, storms and weather speed. Negative wind reverses the prevailing wind. Speed zero freezes just that planet’s weather. A storm setting of zero keeps fair-weather clouds. The viewer's **C** key hides clouds, rain and their shadows. **Space** pauses the scene.
+Leave the camera still for half a minute and watch the shadows travel across the ocean. In the **G** panel you can reverse the wind with a negative value or turn storms down to zero to see only fair-weather clouds. Set weather speed to zero to hold the clouds still while the water moves. **Space** pauses the whole scene.
 
 | Seed 42 · 0 seconds | Same camera · 36 seconds |
 | --- | --- |
@@ -126,21 +122,89 @@ cargo run --locked -- --planet --editor --time 36 --storms 1.3 --weather-speed 2
 cargo run --locked -- --planet --altitude 0.009 --yaw -15 --tilt 85 --time 36
 ```
 
-Fly through low stratus and cumulus, broken middle clouds and fast high cirrus. Storm towers can grow across the gaps. Watch their shadows move over the ocean, then look toward the horizon to see the atmosphere scatter the sunlight. The [research and implementation notes](docs/weather.md) explain the rendering model and how to query regional precipitation with `world.weather(seconds).sample(direction)`.
+As you descend, look for wisps of cirrus above the broken middle layer. Lower down, stratus spreads into sheets and cumulus rises in rounded banks. Storms can grow tall enough to reach into the next layer. The [weather notes](docs/weather.md) explain how the renderer lights the clouds and how to sample precipitation with `world.weather(seconds).sample(direction)`.
 
 ![Clouds at several altitudes above the coast](docs/weather-coast.png)
 
+## Detail from orbit to the surface
+
+The viewer and workshop inspection camera can descend to 0.009 radii above the sampled surface. The same mountain pass on seed 2048 appears below. Both shots use identical surface shading and camera settings.
+
+| Base mesh · `--lod 0` | Automatic detail · 85,275 extra vertices |
+| --- | --- |
+| [![Base mountain silhouette](docs/coarse.png)](docs/coarse.png) | [![Refined ridgeline](docs/ridge.png)](docs/ridge.png) |
+
+```sh
+cargo run --locked -- --planet --seed 2048 --altitude 0.022 --yaw -40 --tilt 72 --clear --capture ridge.png
+```
+
+From orbit, you're looking at the original mesh. Once the camera comes within 1.58 radii of the center, `PlanetPlugin` starts splitting edges around the point directly below you. It samples the new vertices with the same terrain function you can call from your own code. As you pull back, the plugin restores the original mesh.
+
+The shader also reveals smaller features as they come into view. Look for layers in exposed rock, cracks in the ice and ripples along the dunes.
+
+Use `LodSettings` to set a limit on how many extra vertices each body can use. Refinement stops at the last complete ring that fits within that limit.
+
+```rust
+use bevy_planet_engine::LodSettings;
+
+app.insert_resource(LodSettings { levels: 8, max_extra_vertices: 160_000 });
+```
+
+Each body refines one patch at a time, so a sudden camera move can briefly leave the previous mesh visible. If ridgelines still look angular after the camera settles, raise the vertex budget. Refinement changes only the visible mesh. Any colliders you created stay as they were.
+
+When several cameras can see a body, the closest active 3D camera with matching render layers drives refinement. Add `IgnoreTerrainLod` to a secondary camera to keep it from influencing the mesh.
+
+## Reproduce a view
+
+```sh
+cargo run --locked -- --seed 42 --capture system.png
+cargo run --locked -- --moon --seed 42 --impacts 1600 --capture moon.png
+cargo run --locked -- --planet --seed 2048 --sea 0 --clear --capture planet.png
+cargo run --locked -- --moon --altitude 0.009 --yaw -35 --tilt 75 --capture lunar.png
+cargo run --locked -- --planet --altitude 0.009 --yaw -36 --tilt 83 --clear --capture coast.png
+```
+
+| Seed 42 · 1,600 impacts | Seed 2048 · sea level 0 |
+| --- | --- |
+| [![Moon close-up](docs/moon.png)](docs/moon.png) | [![Cloudless planet](docs/planet.png)](docs/planet.png) |
+
+Choose an existing output directory. With `--capture`, the viewer opens a window, freezes the scene and waits until terrain refinement has been idle for 90 frames. It then writes the PNG and exits. The overlay stays hidden, but you can include the generator panel with `--editor`.
+
+To keep looking around after the scene loads, leave off `--capture FILE.png`. You can still freeze the scene with `--still` or hide the overlay with `--no-hud`.
+
+Seeds are unsigned 32-bit integers. The viewer accepts 0–10,000 impacts and a sea level from −0.02 to 0.02 in units of radius. Defaults are seed 42, 1,600 impacts and sea level 0.002.
+
+## Cinematic tour
+
+[![The twelve cinematic shots in playback order](docs/cinematic.png)](docs/cinematic.md)
+
+Run `cargo run --locked -p cinematic` to watch the two-minute loop. Press **Space** to pause and use the arrow keys to move between shots. For Earthrise, jump straight to the lunar surface with `cargo run --locked -p cinematic -- --time 50`.
+
+The [shot list](docs/cinematic.md) gives the start time of each scene and explains how to save a frame. For a closer look at the Sun, the [stellar rendering notes](docs/stars.md) cover granulation, limb darkening and sunspots.
+
+## Orbit Workshop
+
+![Inspecting a planet with both panels open](docs/workshop.png)
+
+Run `cargo run --locked -p sandbox -- --editor` to open the generator in the [sandbox](demos/sandbox). Choose a planet or a rocky moon, then set its size and seed. Press **G** to edit a planet. While you're inspecting it, drag to rotate and scroll toward the surface. Press **Tab** to return to the system.
+
+Click or drag to place a preview, or adjust its distance and angle in the panel. A mint orbit means the preview is clear of the other orbital bands. Red warns of an overlap. Nothing pulls on the preview until you press **Enter** to launch it.
+
+The sun stays fixed. Each new body starts with the speed it would need for a circular orbit around that sun alone. As the other bodies tug on it, its path can drift away from the guide circle.
+
+Use **Space** to pause and **comma** or **period** to change speed. **S** changes the star's temperature and seed. **Backspace** removes the most recent body, including either of the two starting worlds. The workshop keeps the system in memory until you close it.
+
 ## Add to a game
 
-Add the engine to a Bevy 0.20.1 project.
+You can bring the world you designed in the viewer into your own Bevy scene. Start with the same seed and preset, then copy across the values you changed.
 
 ```toml
 [dependencies]
 bevy = "0.20.1"
-bevy-planet-engine = "0.1.0"
+bevy-planet-engine = "0.1.1"
 ```
 
-Register `PlanetPlugin` after `DefaultPlugins`. Use the game's own 3D camera. The viewer, sandbox and cinematic tour are separate workspace packages that consume the library through a path dependency.
+If your app already has a 3D camera, call `add_worlds` after you register `DefaultPlugins`. The plugin uses that camera and leaves the controls to you.
 
 ```rust
 use bevy::prelude::*;
@@ -159,9 +223,13 @@ fn add_worlds(app: &mut App) {
 }
 ```
 
-The constructors take a seed, nominal radius and mass. The body root owns the transform. The plugin puts meshes on children and updates light direction and texture coordinates as the root moves or rotates. Shape edits rebuild the base mesh synchronously in the plugin. Planet palette, climate and atmosphere edits keep the existing mesh. Use `.with_resolution(64)` for smaller or more numerous objects. Spawn a custom star with `CelestialBody::new(BodyKind::Sun(Star { seed: 7, kelvin: 8200.0, activity: 0.7 }), 1.2, 120.0)`.
+The planet and sun each take a seed, radius and mass. Move either entity and the lighting follows. If you want a hotter star, try `CelestialBody::new(BodyKind::Sun(Star { seed: 7, kelvin: 8200.0, activity: 0.7 }), 1.2, 120.0)` with `BodyKind` and `Star` imported from `bevy_planet_engine`.
 
-### Customize a body
+The plugin builds the first mesh synchronously. When you're generating several worlds, try `.with_resolution(64)` to keep that initial cost down. Changing a planet's shape rebuilds the mesh, while edits to the palette, climate or atmosphere reuse it.
+
+### Bring a preset into the scene
+
+Here’s the same Fungal world with island terrain and a mint sky from the [viewer example](#design-a-planet).
 
 ```rust
 use bevy_planet_engine::{BodyKind, CelestialBody, Preset, Terrain};
@@ -174,7 +242,7 @@ world.profile.clouds = 0.2;
 let body = CelestialBody::new(BodyKind::Planet(world), 1.0, 1.0);
 ```
 
-Spawn `body` as above. Existing code that lists all `World` fields must add `profile: Default::default()` or use `..World::default()`.
+In the startup system, replace the original planet spawn with `commands.spawn(body)`. If you’d like to add a landmark, attach it to that entity. It will follow the planet even when the plugin replaces the surface mesh.
 
 ### Physics options
 
@@ -197,61 +265,13 @@ fn orbit(mut commands: Commands, gravity: Res<Gravity>) {
 }
 ```
 
-`GravityMember` opts a root into pairwise gravity. Members without `Velocity` are stationary sources. Dynamic members use leapfrog integration in `FixedUpdate`. All positions must share one coordinate system. The default gravitational constant is 1 in game units. Set `Gravity.time_scale` to 0 to pause. Collision response, stable long-term orbits and astronomical scale precision are outside this solver.
+The sun stays fixed because it has `GravityMember` and no `Velocity`. The planet has both, so the solver advances its orbit in `FixedUpdate` with leapfrog integration. Keep the bodies in the same coordinate system. The gravitational constant defaults to 1 in game units, and you can pause the simulation by setting `Gravity.time_scale` to zero.
 
-## Cinematic tour
-
-[![The twelve cinematic shots in playback order](docs/cinematic.png)](docs/cinematic.md)
-
-The [cinematic project](demos/cinematic) starts automatically. Space pauses, and the left and right arrows change shots. Jump to Earthrise with `cargo run --locked -p cinematic -- --time 50`. See the [shot list and capture guide](docs/cinematic.md) for the cloud passes, storm and wide view. The [stellar rendering notes](docs/stars.md) trace granulation, limb darkening and sunspots to their sources and describe the visual approximations.
-
-## Orbit Workshop
-
-![Inspecting a planet with both panels open](docs/workshop.png)
-
-1. Select a planet or rocky moon. Change seed, sea level or crater count, and radius. Use **G** to edit a planet. Press **Tab** to inspect it, drag to rotate and scroll to approach the surface. Press **Tab** again to return to the system. Launch with the current settings or start directly in Inspect with `cargo run --locked -p sandbox -- --editor`.
-2. Click or drag in the system to set a position, or adjust distance and angle. Mint marks the preview. Red means the new orbit would overlap an existing orbital band.
-3. Press **Enter** to launch with a tangential velocity. The preview stays outside gravity until placement. Adjust settings or click a new orbit to prepare another body.
-4. **Space** pauses, **comma / period** change speed, **S** changes star temperature and seed, and **Backspace** removes the last orbiting body. The two starting examples can both be removed.
-
-The [sandbox](demos/sandbox) uses a fixed sun. Planets and rocky bodies attract one another. The circles are radial guides, not predictions. Starting orbits are circular relative to the sun, and perturbations can change them over time. Sessions are in memory.
-
-## Viewer controls
-
-![Looking toward the coast from a clearance of 0.009 radii](docs/coast.png)
-
-| Input | Action |
-| --- | --- |
-| G | Toggle the planet generator |
-| R | Locate a sunlit river when a drainage network is available |
-| 1 / 2 / 3 | Frame the pair, the planet or the moon. Press again to reset the camera. |
-| Left drag / wheel | Orbit / zoom. Zooming through the pair view focuses the planet. Select 3 to approach the moon. |
-| Right drag vertically | Tilt from a downward view toward the horizon |
-| P / N | Previous / next seed. Both worlds regenerate in the background. |
-| [ / ] | Lower / raise sea level in steps of 0.2% of planet radius |
-| Left / right arrow | Change the sun direction |
-| C / Space | Toggle clouds / freeze weather and ocean motion |
-| H | Toggle the overlay |
-
-## Reproduce a view
-
-```sh
-cargo run --locked -- --seed 42 --capture system.png
-cargo run --locked -- --moon --seed 42 --impacts 1600 --capture moon.png
-cargo run --locked -- --planet --seed 2048 --sea 0 --clear --capture planet.png
-cargo run --locked -- --moon --altitude 0.009 --yaw -35 --tilt 75 --capture lunar.png
-cargo run --locked -- --planet --altitude 0.009 --yaw -36 --tilt 83 --clear --capture coast.png
-```
-
-| Seed 42 · 1,600 impacts | Seed 2048 · sea level 0 |
-| --- | --- |
-| [![Moon close-up](docs/moon.png)](docs/moon.png) | [![Cloudless planet](docs/planet.png)](docs/planet.png) |
-
-`--capture` opens a graphics window, freezes motion, hides the overlay, keeps the generator visible if requested with `--editor`, saves a PNG after 90 frames with no pending refinement and exits. Use an existing output directory. To explore interactively, omit `--capture FILE.png`. Use `--still` or `--no-hud` independently.
-
-Seeds are unsigned 32-bit integers. The viewer accepts 0–10,000 impacts and a sea level from −0.02 to 0.02 in units of radius. Defaults are seed 42, 1,600 impacts and sea level 0.002.
+The solver handles pairwise attraction. For collisions, astronomical distances or long-term orbital accuracy, use a physics system suited to those requirements.
 
 ## Reuse the terrain
+
+If you only need geometry, you can build a mesh directly from the seed. The same world settings can produce both a planet and its rocky moon.
 
 ```rust
 use bevy_planet_engine::{Body, World};
@@ -263,33 +283,37 @@ let moon = world.mesh(Body::Moon, 90);
 
 Both are indexed Bevy meshes of nominal radius 1. The subdivision argument controls the number of points inserted along each original icosahedron edge. Each mesh contains `20 × (subdivisions + 1)²` triangles. The viewer uses 190 subdivisions per body. Lower this value when generating many bodies.
 
-- The CPU samples warped gradient noise in 3D. Ridged noise follows the boundaries between spherical regions. On the moon, a spatial grid limits each sample to local impacts.
-- UV0 carries signed elevation and moisture on the planet, or elevation and albedo on the moon. The mesh clips submerged terrain to sea level while retaining its depth for the ocean shader.
-- The shader combines projected normal maps, latitude, elevation and moisture with directional lighting. It adds ocean highlights, cloud shadows, atmospheric limb glow, a procedural star field and HDR bloom.
+On the planet, the generator samples warped noise in three dimensions and traces mountain ridges along plate boundaries. On the moon, a spatial grid narrows each sample to nearby craters.
 
-## Detail from orbit to the surface
+The first UV channel stores elevation alongside moisture on the planet or albedo on the moon. The planetary mesh stops at sea level, but the shader can still read the depth of the seabed from that channel. This is what lets shallow shelves show through the water.
 
-The viewer and workshop inspection camera can descend to 0.009 radii above the sampled surface. The same mountain pass on seed 2048 appears below. Both shots use identical surface shading and camera settings.
+## Examples
 
-| Base mesh · `--lod 0` | Automatic detail · 85,275 extra vertices |
-| --- | --- |
-| [![Base mountain silhouette](docs/coarse.png)](docs/coarse.png) | [![Refined ridgeline](docs/ridge.png)](docs/ridge.png) |
+The [minimal Bevy app](examples/minimal.rs) is a good place to see exactly what the plugin needs. Run it with `cargo run --locked --example minimal`. For a more involved example, [pick a point on a rotating world](docs/rts.md) and follow it as the planet turns.
+
+You can also take the same climate settings into a flat landscape or a side view. Each generator creates its own geography from the seed.
+
+## Build a flat 3D game world
+
+![A temperate coastline on an XZ terrain grid](docs/flat.png)
+
+Register `FlatTerrainPlugin` and attach `FlatWorld::default()` to a perspective `Camera3d`. The terrain streams in around that camera as you move. To try the sky over an existing scene, set `radius` to zero. The [flat terrain guide](docs/flat.md) shows how to sample heights and normals and build triangle colliders.
 
 ```sh
-cargo run --locked -- --planet --seed 2048 --altitude 0.022 --yaw -40 --tilt 72 --clear --capture ridge.png
+cargo run --locked --example flat
+cargo run --locked --example flat -- --preset lagoon --height 69 --pitch -12
+cargo run --locked --example flat -- --sky-only --pitch 22
 ```
 
-`PlanetPlugin` installs terrain refinement for planets and moons. At orbital distances it uses the original mesh. Within 1.58 radii of the center, the nearest active 3D camera drives progressively finer rings around the point below it. Each ring splits shared edges, samples the same terrain as the physics API and blends new vertices into the surrounding mesh. Zooming out restores the original mesh. The shader independently fades in finer triplanar textures, layers of exposed rock, ice cracks, wave crests and dune ripples.
+Use **WASD** to move, **right drag** or **arrow keys** to look around, **Q / E** for altitude and **F** to follow the ground. Keys **1–6** change worlds.
 
-Set the global budget through a resource. The vertex cap applies to each body. Refinement ends at the last complete ring that fits.
+## Build a 2D world
 
-```rust
-use bevy_planet_engine::LodSettings;
+![Side-view terrain and atmosphere in Bevy](docs/landscape.png)
 
-app.insert_resource(LodSettings { levels: 8, max_extra_vertices: 160_000 });
-```
+For a side view, add `Landscape2dPlugin` and put `Landscape2d::new(Preset::Temperate.world(42))` on your `Camera2d`. The [side-view guide](docs/landscape.md) explains how to keep the collision geometry and the visible ground in sync.
 
-Each body keeps one refinement job in flight. Fast camera movement can briefly leave the previous mesh visible. Low budgets can leave angular ridges. The nearest active 3D camera with intersecting render layers gets priority. Mark auxiliary cameras with `IgnoreTerrainLod` to opt out. The plugin leaves colliders unchanged. Terrain relief, atmospheric scattering and weather are visual approximations.
+Run `cargo run --locked --example landscape` and press **G** to place a sprite on the ground. Use **WASD** to move, **− / +** to zoom and **1–6** to switch worlds.
 
 ## Verify
 
@@ -301,11 +325,11 @@ cargo doc --locked --no-deps -p bevy-planet-engine
 cargo publish --dry-run --locked -p bevy-planet-engine
 ```
 
-Tests exercise wave dispersion, equilibrium tides, river water balance, weather timing, storm sampling, terrain families, closed edges, refinement budgets, mesh restoration, deterministic generation, camera clearance, controls, background regeneration, gravity, launch, pause and undo. Use the capture commands above to check GPU rendering separately.
+The tests cover terrain generation, weather, water, gravity and the camera controls. To check the rendered result on your GPU, use the [capture commands](#reproduce-a-view).
 
 ## Design references
 
-The [archived video description](https://archive.ventilaar.net/watch?v=lctXaT9pxA0) preserves the original URLs. This is an independent implementation.
+Sebastian Lague’s [Coding Adventure](https://www.youtube.com/watch?v=lctXaT9pxA0) inspired this independent implementation. The [archived video description](https://archive.ventilaar.net/watch?v=lctXaT9pxA0) preserves the original links.
 
 - [Four ways to create a mesh for a sphere](https://medium.com/game-dev-daily/four-ways-to-create-a-mesh-for-a-sphere-d7956b825db4) compares area distortion and sampling error. A shared-vertex icosphere keeps samples away from the pole crowding of latitude grids.
 - [Red Blob Games on spherical Voronoi regions](https://www.redblobgames.com/x/1842-delaunay-voronoi-sphere/) motivates jittered Fibonacci sites. The difference between the nearest two distances identifies plate margins without building a Delaunay mesh.

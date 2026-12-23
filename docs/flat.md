@@ -1,6 +1,8 @@
 # Flat 3D worlds for Bevy
 
-Build a conventional Y-up game world on the XZ plane. A game can use just the terrain math, use the sky above its own level, or enable the streaming renderer. This mode uses the planet generator's noise, climate profiles, palettes, wind spectrum and weather clock. It generates new planar geography from the seed.
+If you want to walk across a landscape that stretches to the horizon, start with a flat world. The ground extends along X and Z, with Y pointing up. As the camera travels, the renderer loads new terrain around it.
+
+You can also sample heights without rendering anything or keep your existing level and add just the sky. A flat world shares the planet generator's climate, palette, wind and weather settings. Its seed produces a new landscape on the plane.
 
 ## Start the example
 
@@ -27,7 +29,7 @@ The [example](../examples/flat.rs) sets eye height to 1.8 units above the higher
 
 ## Add it to a game
 
-Use Bevy 0.20 and add `bevy-planet-engine = { path = "../bevy-planet-engine" }` to your dependencies if the two repositories are siblings. The plugin embeds its shader. No asset folder or 3D planet plugin is required.
+Follow the [installation instructions](../README.md#your-first-planet), then register `FlatTerrainPlugin` on its own. It embeds the shader. If you have a local checkout beside your project, you can also use `bevy-planet-engine = { path = "../bevy-planet-engine" }`.
 
 ```rust
 use bevy::prelude::*;

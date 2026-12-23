@@ -1,27 +1,27 @@
 # Bevy Planet Engine
 
-Generate a solar system from seeds, fly down to a coastline and query the same terrain from your game. Planets, moons and stars are ordinary Bevy entities. Your game owns the cameras, controls, physics and simulation clock.
+Generate planets, moons and stars in Bevy. Start with a seed and a few settings, then explore the world from orbit or bring the camera down to the coast. You can also use the generator on its own to build a mesh or sample the terrain without opening a window.
 
-[![Crate](https://img.shields.io/crates/v/bevy-planet-engine.svg)](https://crates.io/crates/bevy-planet-engine)
+[![Crates.io](https://img.shields.io/crates/v/bevy-planet-engine.svg)](https://crates.io/crates/bevy-planet-engine)
 [![API documentation](https://docs.rs/bevy-planet-engine/badge.svg)](https://docs.rs/bevy-planet-engine)
 [![Bevy 0.20](https://img.shields.io/badge/Bevy-0.20-326581)](https://bevy.org/)
 [![MIT](https://img.shields.io/badge/license-MIT-207c63)](https://github.com/dmoore-dwmmholdings/bevy-planet-engine/blob/main/LICENSE)
 
 [![A temperate planet and its cratered moon, generated with seed 42](https://raw.githubusercontent.com/dmoore-dwmmholdings/bevy-planet-engine/main/docs/system.png)](https://github.com/dmoore-dwmmholdings/bevy-planet-engine/blob/main/docs/cinematic.md)
 
-[API reference](https://docs.rs/bevy-planet-engine) · [RTS integration](https://github.com/dmoore-dwmmholdings/bevy-planet-engine/blob/main/docs/rts.md) · [Viewer and controls](https://github.com/dmoore-dwmmholdings/bevy-planet-engine/blob/main/GUIDE.md) · [Cinematic tour](https://github.com/dmoore-dwmmholdings/bevy-planet-engine/blob/main/docs/cinematic.md)
+[API reference](https://docs.rs/bevy-planet-engine) · [Viewer guide](https://github.com/dmoore-dwmmholdings/bevy-planet-engine/blob/main/GUIDE.md) · [Cinematic tour](https://github.com/dmoore-dwmmholdings/bevy-planet-engine/blob/main/docs/cinematic.md) · [Examples](https://github.com/dmoore-dwmmholdings/bevy-planet-engine/tree/main/examples)
 
-## Put a planet in your game
+## Your first planet
 
-For a Bevy 0.20 project, add the crate with `cargo add bevy-planet-engine@0.1.0`. To start from a blank project, use these dependencies.
+For a Bevy 0.20.1 project, run `cargo add bevy-planet-engine`. If you're starting from scratch, add both dependencies to `Cargo.toml`.
 
 ```toml
 [dependencies]
 bevy = "0.20.1"
-bevy-planet-engine = "0.1.0"
+bevy-planet-engine = "0.1.1"
 ```
 
-Register `PlanetPlugin` once after `DefaultPlugins`. Keep your existing 3D camera if you already have one. The plugin embeds its shaders and generates its own textures.
+Let's start with a chain of islands. The Lagoon preset gives you warm shallows and a turquoise sky. The seed determines where the islands form, so you can come back to the same coastline as you experiment.
 
 ```rust
 use bevy::prelude::*;
@@ -30,58 +30,74 @@ use bevy_planet_engine::prelude::*;
 fn main() {
     App::new()
         .add_plugins((DefaultPlugins, PlanetPlugin))
-        .add_systems(Startup, |mut commands: Commands| {
-            commands.spawn((Camera3d::default(), Transform::from_xyz(0., 0., 4.)));
-            commands.spawn(Starfield);
-            commands.spawn(CelestialBody::planet(42, 1., 1.));
-        })
+        .add_systems(Startup, setup)
         .run();
+}
+
+fn setup(mut commands: Commands) {
+    let world = Preset::Lagoon.world(42);
+    commands.spawn(CelestialBody::new(BodyKind::Planet(world), 1.0, 1.0));
+    commands.spawn(Starfield);
+    commands.spawn((Camera3d::default(), Transform::from_xyz(0.0, 0.0, 4.0)));
 }
 ```
 
-The arguments are seed, radius and mass. For a custom planet, start with `Preset::Lagoon.world(42)`, edit its profile, then pass it to `CelestialBody::new(BodyKind::Planet(recipe), radius, mass)`. The prelude exposes the generator as `PlanetWorld` so you can keep Bevy's `World` in scope.
+The last two arguments to `CelestialBody::new` set the radius and mass. The plugin builds the surface and atmosphere as children of that entity. You can move or rotate the whole planet with its `Transform`, just as you would any other Bevy entity.
 
-## Build an interplanetary game
+If you already have a camera, keep it and omit the camera spawn above. The starfield is optional, too. The plugin embeds its shaders and generates its textures, so there's nothing to copy into your assets folder.
 
-[![Coastline under a moving cloud deck](https://raw.githubusercontent.com/dmoore-dwmmholdings/bevy-planet-engine/main/docs/weather-coast.png)](https://github.com/dmoore-dwmmholdings/bevy-planet-engine/blob/main/docs/weather.md)
+## A different sky over the same islands
 
-| Game task | Engine API |
-| --- | --- |
-| Select a destination | Call `map_hit` for each body and keep the nearest positive hit. |
-| Place a base | Cache `body.sampler()`, query `site(direction)` and check depth and elevation. |
-| Follow a rotating world | Parent game objects to the root with `ChildOf` and use `site.local_position`. |
-| Budget several views | Set `LodSettings`, use `RenderLayers` and mark minimaps with `IgnoreTerrainLod`. |
-| Run your own simulation | Drive `SkySettings.seconds`, sample weather and control transforms. `GravityPlugin` is optional. |
+![Shallow water around the islands of a Lagoon world](https://raw.githubusercontent.com/dmoore-dwmmholdings/bevy-planet-engine/main/docs/lagoon.png)
 
-The [courier example](https://github.com/dmoore-dwmmholdings/bevy-planet-engine/blob/main/examples/rts.rs) takes click orders on two rotating bodies. The [integration guide](https://github.com/dmoore-dwmmholdings/bevy-planet-engine/blob/main/docs/rts.md) covers coordinates, rebuilding, physics boundaries and precision for large maps. Map picks use the nominal sphere. Use displaced terrain colliders for close interactions.
+The preset is just a starting point. To see what the islands look like under a warmer sky, replace the `let world` line in `setup` with these three lines.
 
-## Explore the generators
+```rust
+let mut world = Preset::Lagoon.world(42);
+world.profile.sky = 0xffaa75;
+world.profile.clouds = 0.25;
+```
 
-| [Frozen](https://github.com/dmoore-dwmmholdings/bevy-planet-engine/blob/main/GUIDE.md#design-a-planet) | [Volcanic](https://github.com/dmoore-dwmmholdings/bevy-planet-engine/blob/main/GUIDE.md#design-a-planet) | [Lagoon](https://github.com/dmoore-dwmmholdings/bevy-planet-engine/blob/main/GUIDE.md#design-a-planet) |
+The sky turns peach and the clouds thin out, but the coastline stays put. Now try raising `world.sea_level` a little. As the water rises, low stretches of land disappear and a peninsula can become an island. You can watch this happen in the [viewer](https://github.com/dmoore-dwmmholdings/bevy-planet-engine/blob/main/GUIDE.md#design-a-planet).
+
+For a bigger change, swap `Lagoon` for one of the other presets.
+
+| [Frozen](https://github.com/dmoore-dwmmholdings/bevy-planet-engine/blob/main/GUIDE.md#design-a-planet) | [Volcanic](https://github.com/dmoore-dwmmholdings/bevy-planet-engine/blob/main/GUIDE.md#design-a-planet) | [Desert](https://github.com/dmoore-dwmmholdings/bevy-planet-engine/blob/main/GUIDE.md#design-a-planet) |
 | --- | --- | --- |
-| ![Glaciers](https://raw.githubusercontent.com/dmoore-dwmmholdings/bevy-planet-engine/main/docs/frozen.png) | ![Calderas](https://raw.githubusercontent.com/dmoore-dwmmholdings/bevy-planet-engine/main/docs/volcanic.png) | ![Island chains](https://raw.githubusercontent.com/dmoore-dwmmholdings/bevy-planet-engine/main/docs/lagoon.png) |
+| ![Glaciers and polar seas](https://raw.githubusercontent.com/dmoore-dwmmholdings/bevy-planet-engine/main/docs/frozen.png) | ![Lava and calderas](https://raw.githubusercontent.com/dmoore-dwmmholdings/bevy-planet-engine/main/docs/volcanic.png) | ![Dunes and mesas](https://raw.githubusercontent.com/dmoore-dwmmholdings/bevy-planet-engine/main/docs/desert.png) |
 
-- [Atmosphere and weather](https://github.com/dmoore-dwmmholdings/bevy-planet-engine/blob/main/docs/weather.md) include moving pressure systems, three cloud layers, storm towers and rain.
-- [Water](https://github.com/dmoore-dwmmholdings/bevy-planet-engine/blob/main/docs/water.md) connects wave spectra, tides and drainage to CPU queries.
-- [Stars](https://github.com/dmoore-dwmmholdings/bevy-planet-engine/blob/main/docs/stars.md) expose temperature and activity. Moons use seeded crater fields.
-- [Flat 3D](https://github.com/dmoore-dwmmholdings/bevy-planet-engine/blob/main/docs/flat.md) streams a terrain grid with collider data. [Side view](https://github.com/dmoore-dwmmholdings/bevy-planet-engine/blob/main/docs/landscape.md) shares ground segments with gameplay.
+## Sample the surface
 
-## Run the examples
+You can ask how deep the water is at a particular point before you ever render the planet. Build a sampler once and reuse it for each direction you want to check.
 
-From a [source checkout](https://github.com/dmoore-dwmmholdings/bevy-planet-engine), use a recent stable Rust toolchain and a native GPU with Bevy renderer support. Development has been tested on Windows with Rust 1.99.1 and Bevy 0.20.1.
+```rust
+use bevy::prelude::*;
+use bevy_planet_engine::prelude::*;
 
-| Command | Experience |
+let world = Preset::Lagoon.world(42);
+let terrain = world.sampler(Body::Planet);
+let site = terrain.site(Dir3::Z);
+let depth_m = site.depth * world.profile.water.radius_m;
+```
+
+The direction points out from the planet's center and turns with the planet. A depth of zero means the ground is at or above mean sea level. For the water height at a particular moment, see [waves and tides](https://github.com/dmoore-dwmmholdings/bevy-planet-engine/blob/main/docs/water.md). You can also [sample the weather](https://github.com/dmoore-dwmmholdings/bevy-planet-engine/blob/main/docs/weather.md#runtime-weather) at the same spot.
+
+## Explore the examples
+
+From a [source checkout](https://github.com/dmoore-dwmmholdings/bevy-planet-engine), run `cargo run --locked` to open the viewer. Press **G** to edit the planet, or scroll toward the surface and drag with the right mouse button to look toward the horizon.
+
+| To try | Run from the repository root |
 | --- | --- |
-| `cargo run --locked --example rts` | Click a planet or moon to redirect a courier |
-| `cargo run --locked --example minimal` | Minimal host with its own camera |
-| `cargo run --locked -p cinematic` | Twelve-shot tour with animated weather |
-| `cargo run --locked -p sandbox -- --editor` | Generate planets and build a solar system |
-| `cargo run --locked -p planet-viewer` | Inspect terrain, water, biomes and lighting |
-| `cargo run --locked --example flat` | Fly or walk over streamed terrain |
-| `cargo run --locked --example landscape` | Side-scrolling terrain and sky |
+| [A planet and a star in a small Bevy app](https://github.com/dmoore-dwmmholdings/bevy-planet-engine/blob/main/examples/minimal.rs) | `cargo run --locked --example minimal` |
+| [A two-minute flight from the coast to Earthrise](https://github.com/dmoore-dwmmholdings/bevy-planet-engine/blob/main/docs/cinematic.md) | `cargo run --locked -p cinematic` |
+| [Placing worlds in orbit](https://github.com/dmoore-dwmmholdings/bevy-planet-engine/blob/main/GUIDE.md#orbit-workshop) | `cargo run --locked -p sandbox -- --editor` |
+| [A rolling landscape on a flat grid](https://github.com/dmoore-dwmmholdings/bevy-planet-engine/blob/main/docs/flat.md) | `cargo run --locked --example flat` |
+| [A side-scrolling world with an animated sky](https://github.com/dmoore-dwmmholdings/bevy-planet-engine/blob/main/docs/landscape.md) | `cargo run --locked --example landscape` |
 
-The library works with Bevy 0.20.1 and compatible 0.20 releases. Initial mesh generation is synchronous. Start with modest subdivisions and stage large systems over several frames. See the [full guide](https://github.com/dmoore-dwmmholdings/bevy-planet-engine/blob/main/GUIDE.md) for tuning, captures and design references.
+The [full guide](https://github.com/dmoore-dwmmholdings/bevy-planet-engine/blob/main/GUIDE.md) covers camera controls, terrain detail, physics and capturing a view. The examples have been tested on Windows with Rust 1.99.1 and Bevy 0.20.1.
 
-## License and credits
+## Credits and license
 
-[MIT](https://github.com/dmoore-dwmmholdings/bevy-planet-engine/blob/main/LICENSE) © 2026 Dawson Moore. Inspired by Sebastian Lague's [Coding Adventure on procedural moons and planets](https://www.youtube.com/watch?v=lctXaT9pxA0). The [research notes](https://github.com/dmoore-dwmmholdings/bevy-planet-engine/blob/main/GUIDE.md#design-references) credit the techniques behind the engine.
+Sebastian Lague's [Coding Adventure on procedural moons and planets](https://www.youtube.com/watch?v=lctXaT9pxA0) inspired this project. The [design notes](https://github.com/dmoore-dwmmholdings/bevy-planet-engine/blob/main/GUIDE.md#design-references) trace the techniques behind the terrain, craters and surface shading.
+
+[MIT](https://github.com/dmoore-dwmmholdings/bevy-planet-engine/blob/main/LICENSE) © 2026 Dawson Moore.

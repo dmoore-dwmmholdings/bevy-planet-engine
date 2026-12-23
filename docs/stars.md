@@ -1,6 +1,8 @@
 # Building a procedural star
 
-A star consists of an opaque photosphere, a larger transparent sphere for the corona and a light direction for each generated planet or moon. All sampling uses object-space directions. Turn the parent entity to rotate the spots. Change the seed to generate a different surface. The active camera can add Bevy bloom for glare.
+Look closely at a star and you'll see bright granules moving across its surface, with darker spots that turn as the star rotates. Change the seed to get a different pattern, or rotate the parent entity to bring the far side into view.
+
+The renderer draws the visible surface, or photosphere, on an opaque sphere. A larger transparent sphere carries the corona. Each generated planet and moon takes its light direction from the nearest star. For a softer glow around the edge, enable bloom on your camera.
 
 ## Research and implementation
 

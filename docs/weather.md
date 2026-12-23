@@ -1,6 +1,10 @@
 # Light and weather
 
-The source links came from the full descriptions of Sebastian Lague’s [Atmosphere](https://gridvids.com/sebastian-lague/coding-adventure-atmosphere) and [Clouds](https://gridvids.com/sebastian-lague/coding-adventure-clouds) episodes. The implementation uses Bevy materials and planet-local coordinates. Distances are measured in body radii.
+Follow a cloud as it crosses the coast. From orbit you can see the whole storm turn. Lower the camera and you can pick out the shadows of individual clouds moving over the water. Both views use the same weather at the same point in time.
+
+To read the conditions at a location, start with [the weather query](#runtime-weather). To adjust how high the clouds sit over the landscape, see [planetary cloud layers](#planetary-cloud-layers). All heights here are fractions of the planet’s radius.
+
+Sebastian Lague’s [Atmosphere](https://gridvids.com/sebastian-lague/coding-adventure-atmosphere) and [Clouds](https://gridvids.com/sebastian-lague/coding-adventure-clouds) episodes provided the starting references for the rendering techniques below.
 
 ## Light paths
 
@@ -22,9 +26,11 @@ The molecular contribution has a Rayleigh phase function. A shorter aerosol laye
 
 ## Runtime weather
 
-Each planet evaluates four moving pressure systems, staggered in longitude and alternating between hemispheres. The world seed sets their initial phase, latitude and rates. The planet's moisture and cloud controls influence storm strength. A radial band around each calm center drives uplift, twisting and rainfall. Strength grows and decays independently of wind. Wind changes the east-west movement and latitude-dependent shear.
+Four pressure systems move around each planet. The seed determines where they start and how quickly they change. Wind carries them east or west, while the planet's moisture and cloud settings influence how strong they can grow. Rain is heaviest in a ring around each storm's calm center.
 
-`World::weather(seconds)` returns the same local forecast for the same world and time. `WeatherFrame::sample(direction)` measures the strongest storm at a unit direction in planet-local coordinates. The two returned intensities range from 0 to 1. Precipitation represents a regional rain signal. Individual shafts vary with fine noise in the shader. A game can use the signal to drive audio, particles or terrain wetness. The cloud visibility switch in `SkySettings` only affects rendering.
+Call `world.weather(seconds)` once for the time you want, then use `sample(direction)` at as many locations as you need. Jumping back to the same time reproduces the same forecast. Storm strength and precipitation both range from 0 to 1.
+
+The precipitation value describes the surrounding region, so it's useful for fading in rain sounds or darkening wet ground. The shader adds finer variations to individual rain shafts. Hiding clouds in `SkySettings` leaves the forecast available.
 
 ```rust
 use bevy::prelude::*;

@@ -3,13 +3,18 @@ use crate::{World, noise::unit};
 use bevy::{prelude::*, render::render_resource::ShaderType};
 use std::f32::consts::TAU;
 
+/// Physical ocean parameters, independent of the rendered radius.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct WaterSettings {
+    /// Mean radius in meters for wavelengths and hydrology.
     pub radius_m: f32,
+    /// Surface gravity in meters per second squared.
     pub gravity_m_s2: f32,
     /// Fully developed sea at this wind speed when the weather wind multiplier is 1.
     pub wind_m_s: f32,
+    /// Gain on the equilibrium tide.
     pub tides: f32,
+    /// Multiplier for water entering river catchments.
     pub runoff: f32,
 }
 impl Default for WaterSettings {
@@ -27,6 +32,7 @@ impl Default for WaterSettings {
 // Keep in sync with the Sea uniform in surface.wesl.
 pub const MODES: usize = 64;
 
+/// Time-specific wave spectrum and tidal tensor returned by [`World::ocean`].
 #[derive(Clone, Copy, Debug, ShaderType)]
 pub struct Ocean {
     /// Local great-circle propagation axes and angular wave numbers in rad/m.
@@ -54,14 +60,20 @@ impl Default for Ocean {
     }
 }
 
+/// Instantaneous free-surface displacement and velocity at one direction.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct WaterSample {
+    /// Signed tidal displacement in meters.
     pub tide_m: f32,
+    /// Signed wave displacement in meters.
     pub wave_m: f32,
+    /// Outward wave velocity in meters per second.
     pub vertical_speed_m_s: f32,
+    /// Body-local wave normal.
     pub normal: Vec3,
 }
 impl WaterSample {
+    /// Combined tidal and wave displacement above mean sea level in meters.
     pub fn elevation_m(self) -> f32 {
         self.tide_m + self.wave_m
     }

@@ -2,21 +2,31 @@ use crate::{
     Body, BodyKind, CelestialBody,
     material::{Surface, atmosphere_mesh, rock_map},
 };
-use bevy::{prelude::*, transform::TransformSystems};
+use bevy::{camera::visibility::RenderLayers, prelude::*, transform::TransformSystems};
 
 /// Adds rendering only. The host owns the camera, background and physics.
+///
+/// Install after Bevy's default plugins. Put [`RenderLayers`] on the body root
+/// to control which cameras see its generated children. Use positive uniform
+/// scale. The nearest sun lights each procedural surface. Ordinary game meshes
+/// use the game's lights. Includes [`crate::TerrainLodPlugin`] and [`crate::RiverPlugin`].
 pub struct PlanetPlugin;
 
+/// Spawn once to draw a star background of radius 500. Center it on the camera for long trips.
 #[derive(Component)]
 #[require(Transform, Visibility)]
 pub struct Starfield;
 
+/// Shared illumination fallback and clock used by spherical bodies.
 #[derive(Resource)]
 pub struct SkySettings {
     /// Used when there is no sun.
     pub light_direction: Vec3,
+    /// Advance [`Self::seconds`] using Bevy's virtual time.
     pub animate: bool,
+    /// Render cloud volumes and their shadows. CPU forecasts remain available.
     pub clouds: bool,
+    /// Shared simulation time in seconds. Disable [`Self::animate`] when supplying your own clock.
     pub seconds: f32,
 }
 impl Default for SkySettings {
@@ -44,7 +54,7 @@ pub(crate) struct Parts(Vec<Entity>, CelestialBody);
 
 impl Plugin for PlanetPlugin {
     fn build(&self, app: &mut App) {
-        bevy::asset::embedded_asset!(app, "surface.wesl");
+        crate::material::register_surface_shader(app);
         app.add_plugins((
             MaterialPlugin::<Surface>::default(),
             crate::TerrainLodPlugin,
@@ -52,8 +62,35 @@ impl Plugin for PlanetPlugin {
         ))
         .init_resource::<SkySettings>()
         .add_systems(PreStartup, prepare)
-        .add_systems(Update, (remove_visuals, build_visuals, build_sky).chain())
+        .add_systems(
+            Update,
+            (remove_visuals, build_visuals, sync_layers, build_sky).chain(),
+        )
         .add_systems(PostUpdate, illuminate.after(TransformSystems::Propagate));
+    }
+}
+
+// Limit propagation to the generated meshes. Gameplay children belong to the host.
+fn sync_layers(
+    mut commands: Commands,
+    roots: Query<(&Parts, Option<&RenderLayers>)>,
+    meshes: Query<Option<&RenderLayers>, With<Mesh3d>>,
+) {
+    for (parts, desired) in &roots {
+        for &child in &parts.0 {
+            if let Ok(current) = meshes.get(child)
+                && current != desired
+            {
+                match desired {
+                    Some(layers) => {
+                        commands.entity(child).insert(layers.clone());
+                    }
+                    None => {
+                        commands.entity(child).remove::<RenderLayers>();
+                    }
+                }
+            }
+        }
     }
 }
 fn prepare(
@@ -254,5 +291,42 @@ pub(crate) fn illuminate(
                 temperature,
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn render_layers_follow_the_root_only_on_generated_parts() {
+        let mut app = App::new();
+        app.add_systems(Update, sync_layers);
+        let world = app.world_mut();
+        let root = world.spawn(RenderLayers::layer(2)).id();
+        let visual = world.spawn((ChildOf(root), Mesh3d::default())).id();
+        let unit = world
+            .spawn((ChildOf(root), Mesh3d::default(), RenderLayers::layer(4)))
+            .id();
+        world
+            .entity_mut(root)
+            .insert(Parts(vec![visual], CelestialBody::planet(1, 1., 1.)));
+        for i in [2, 3] {
+            app.world_mut()
+                .entity_mut(root)
+                .insert(RenderLayers::layer(i));
+            app.update();
+            assert_eq!(
+                app.world().get::<RenderLayers>(visual),
+                Some(&RenderLayers::layer(i))
+            );
+        }
+        app.world_mut().entity_mut(root).remove::<RenderLayers>();
+        app.update();
+        assert!(app.world().get::<RenderLayers>(visual).is_none());
+        assert_eq!(
+            app.world().get::<RenderLayers>(unit),
+            Some(&RenderLayers::layer(4))
+        );
     }
 }

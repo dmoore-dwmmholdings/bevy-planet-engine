@@ -10,18 +10,25 @@ use bevy::{
 use hexasphere::shapes::IcoSphere;
 use std::f32::consts::TAU;
 
+/// Shape to sample or mesh with a [`World`] recipe.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Body {
+    /// Land and seabed with a mean water surface.
     Planet,
+    /// Cratered rock with no water plane.
     Moon,
 }
 
+/// Seed and generation settings. Import as `PlanetWorld` through [`crate::prelude`].
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct World {
+    /// Source seed for repeatable geography and climate.
     pub seed: u32,
+    /// Terrain shape, biome palette and environmental settings.
     pub profile: Profile,
     /// Sea level as a fraction of planet radius.
     pub sea_level: f32,
+    /// Number of lunar impacts. Ignored for planets.
     pub impacts: u32,
 }
 
@@ -239,16 +246,26 @@ impl SurfaceSampler {
 
     /// Visible surface radius in units of the body's mean radius, including water.
     pub fn radius(&self, direction: Dir3) -> f32 {
-        let height = self.sample(*direction).x;
-        1.0 + if self.moon.is_some() {
-            height
-        } else {
-            height.max(0.0)
+        self.site(direction).radius()
+    }
+
+    /// Sample a stable gameplay site independently of camera detail and wave animation.
+    pub fn site(&self, direction: Dir3) -> crate::SurfaceSite {
+        let elevation = self.sample(*direction).x;
+        crate::SurfaceSite {
+            direction,
+            elevation,
+            depth: if self.moon.is_some() {
+                0.
+            } else {
+                (-elevation).max(0.)
+            },
         }
     }
 }
 
 impl World {
+    /// Precompute plate sites or crater bins once per body for repeated CPU queries.
     pub fn sampler(&self, body: Body) -> SurfaceSampler {
         SurfaceSampler {
             world: *self,

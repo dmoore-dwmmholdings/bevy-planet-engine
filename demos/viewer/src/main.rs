@@ -1,3 +1,4 @@
+#[path = "../../editor.rs"]
 mod editor;
 use bevy::{
     core_pipeline::tonemapping::Tonemapping,
@@ -305,7 +306,7 @@ fn main() -> AppExit {
             }),
     );
     // The material plugin starts loading its shader as soon as it is added.
-    bevy::asset::embedded_asset!(&mut app, "surface.wesl");
+    bevy_planet_engine::material::register_surface_shader(&mut app);
     app.add_plugins((
         MaterialPlugin::<Surface>::default(),
         TerrainLodPlugin,

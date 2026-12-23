@@ -2,6 +2,7 @@
 use crate::CelestialBody;
 use bevy::prelude::*;
 
+/// Linear velocity in game units per simulated second, relative to the shared frame.
 #[derive(Component, Default, Debug, Clone, Copy)]
 pub struct Velocity(pub Vec3);
 
@@ -9,10 +10,14 @@ pub struct Velocity(pub Vec3);
 #[derive(Component)]
 pub struct GravityMember;
 
+/// Settings for the optional fixed-step Newtonian integrator.
 #[derive(Resource, Clone, Copy)]
 pub struct Gravity {
+    /// Gravitational constant expressed in the game's mass, length and time units.
     pub constant: f32,
+    /// Simulated seconds per game second. Set to zero to pause.
     pub time_scale: f32,
+    /// Distance in game units used to soften close encounters.
     pub softening: f32,
 }
 impl Default for Gravity {
@@ -25,12 +30,14 @@ impl Default for Gravity {
     }
 }
 impl Gravity {
+    /// Circular speed around one stationary point mass with the configured softening.
     pub fn circular_speed(&self, central_mass: f32, distance: f32) -> f32 {
         let r2 = distance * distance + self.softening * self.softening;
         distance * (self.constant * central_mass / r2.powf(1.5)).sqrt()
     }
 }
 
+/// Optional pairwise gravity for [`GravityMember`] roots in a single coordinate system.
 pub struct GravityPlugin;
 impl Plugin for GravityPlugin {
     fn build(&self, app: &mut App) {

@@ -144,6 +144,7 @@ impl Channels {
     }
 }
 
+/// Asynchronous river network state on the generated surface child.
 #[derive(Component)]
 pub struct Rivers {
     task: Option<Task<Channels>>,
@@ -151,6 +152,7 @@ pub struct Rivers {
     buffer: Option<Handle<ShaderBuffer>>,
 }
 impl Rivers {
+    /// Schedule initial drainage generation on Bevy's compute pool.
     pub fn new(world: World) -> Self {
         Self {
             task: Some(AsyncComputeTaskPool::get().spawn(async move { Channels::new(world) })),
@@ -158,14 +160,17 @@ impl Rivers {
             buffer: None,
         }
     }
+    /// Whether the initial network is still being built.
     pub fn pending(&self) -> bool {
         self.task.is_some()
     }
+    /// Current channel states once generation completes.
     pub fn network(&self) -> Option<&RiverNetwork> {
         self.current.as_ref().map(|c| &c.network)
     }
 }
 
+/// Updates channel flow and GPU river buffers. Included in [`crate::PlanetPlugin`].
 pub struct RiverPlugin;
 impl Plugin for RiverPlugin {
     fn build(&self, app: &mut App) {

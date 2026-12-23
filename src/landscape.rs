@@ -9,9 +9,11 @@ use bevy::prelude::*;
 /// +Y is up. Mean water level is Y = 0. Each segment spans two Bevy units.
 #[derive(Component, Debug, Clone, Copy, PartialEq)]
 pub struct Landscape2d {
+    /// Seed and profile for the ground, climate and sky.
     pub world: World,
     /// Time offset in seconds. Set animate to false for a host-controlled clock.
     pub seconds: f32,
+    /// Advance [`Self::seconds`] automatically when true.
     pub animate: bool,
     /// Fraction of a day. 0 = midnight, 0.25 = sunrise, 0.5 = noon.
     pub day: f32,
@@ -25,11 +27,16 @@ impl Default for Landscape2d {
     }
 }
 
+/// An interpolated point on the same line segments used to draw the ground.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Ground2d {
+    /// Ground Y in game units, including the bed beneath water.
     pub height: f32,
+    /// Upward unit normal to the segment.
     pub normal: Vec2,
+    /// Interpolated local moisture.
     pub moisture: f32,
+    /// Interpolated local temperature.
     pub temperature: f32,
 }
 
@@ -41,8 +48,10 @@ impl Ground2d {
 }
 
 impl Landscape2d {
+    /// Horizontal distance between samples in game units.
     pub const STEP: f32 = 2.;
 
+    /// Start a side view with this terrain and an animated sky.
     pub fn new(world: World) -> Self {
         Self {
             world,
@@ -53,6 +62,7 @@ impl Landscape2d {
         }
     }
 
+    /// Current time of day in cycles, wrapped into the interval from zero up to one.
     pub fn daylight_phase(&self) -> f32 {
         let elapsed = if self.day_length > 0. {
             self.seconds / self.day_length

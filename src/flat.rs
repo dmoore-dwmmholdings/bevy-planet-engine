@@ -9,21 +9,26 @@ use bevy::{
     prelude::*,
 };
 
+/// Infinite XZ grid with deterministic heights, triangle normals and chunk meshes.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct FlatTerrain {
+    /// Generation settings shared by all chunks.
     pub world: World,
     spacing: f32,
 }
 
+/// Terrain and climate at a point on the triangulated grid.
 #[derive(Clone, Copy, Debug)]
 pub struct FlatSample {
     /// Y coordinate of the triangle, including the submerged bed.
     pub height: f32,
     /// Face normal for gameplay. The renderer smooths vertex normals.
     pub normal: Vec3,
+    /// Interpolated moisture at the sample location.
     pub moisture: f32,
 }
 impl FlatSample {
+    /// Depth below the mean water plane in game units, zero on land.
     pub fn depth(self) -> f32 {
         (-self.height).max(0.)
     }
@@ -31,7 +36,9 @@ impl FlatSample {
 
 /// World-space mesh data ready for a triangle collider. No translation is required.
 pub struct FlatChunk {
+    /// Positions in world units, including the submerged bed.
     pub vertices: Vec<[f32; 3]>,
+    /// Index triples into [`Self::vertices`].
     pub triangles: Vec<[u32; 3]>,
     normals: Vec<[f32; 3]>,
     climate: Vec<[f32; 2]>,
@@ -60,9 +67,11 @@ impl FlatChunk {
             },
         )
     }
+    /// Build the ground mesh with smooth shading and climate attributes.
     pub fn terrain_mesh(&self) -> Mesh {
         self.mesh(false)
     }
+    /// Return a sea-level mesh only if part of the chunk lies underwater.
     pub fn water_mesh(&self) -> Option<Mesh> {
         self.vertices
             .iter()
@@ -72,21 +81,27 @@ impl FlatChunk {
 }
 
 impl FlatTerrain {
+    /// Number of grid cells along each edge of a chunk.
     pub const CELLS: i32 = 64;
+    /// Create a grid with three game units between adjacent vertices.
     pub fn new(world: World) -> Self {
         Self { world, spacing: 3. }
     }
+    /// Set the grid pitch in game units. Panics if the value is nonpositive or nonfinite.
     pub fn with_spacing(mut self, units: f32) -> Self {
         assert!(units.is_finite() && units > 0.);
         self.spacing = units;
         self
     }
+    /// Horizontal distance between adjacent vertices.
     pub fn spacing(&self) -> f32 {
         self.spacing
     }
+    /// Chunk side length in game units.
     pub fn chunk_width(&self) -> f32 {
         self.spacing * Self::CELLS as f32
     }
+    /// Chunk containing a position, using floor division across the origin.
     pub fn chunk_at(&self, xz: Vec2) -> IVec2 {
         (xz / self.chunk_width()).floor().as_ivec2()
     }
@@ -149,6 +164,7 @@ impl FlatTerrain {
         }
     }
 
+    /// Generate one chunk at integer grid coordinates, including shared edges.
     pub fn chunk(&self, index: IVec2) -> FlatChunk {
         let n = Self::CELLS;
         let start = index * n;

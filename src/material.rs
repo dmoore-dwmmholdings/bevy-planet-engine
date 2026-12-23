@@ -7,6 +7,13 @@ use bevy::{
     shader::ShaderRef,
 };
 
+/// Embed the spherical shader for custom renderers using [`Surface`] directly.
+/// [`crate::PlanetPlugin`] calls this automatically after asset registration.
+pub fn register_surface_shader(app: &mut App) {
+    bevy::asset::embedded_asset!(app, "surface.wesl");
+}
+
+/// Packed linear colors and atmosphere controls derived from a [`Profile`].
 #[derive(ShaderType, Clone, Debug)]
 pub struct Climate {
     sky: Vec4,
@@ -35,34 +42,48 @@ impl From<Profile> for Climate {
     }
 }
 
+/// Material shared by generated body surfaces, the atmosphere and the starfield.
 #[derive(Asset, TypePath, AsBindGroup, Clone, Debug)]
 pub struct Surface {
+    /// World center and effective radius.
     #[uniform(0)]
     pub center_radius: Vec4,
+    /// Body-local light direction and shader layer selector.
     #[uniform(1)]
     pub sun_layer: Vec4,
+    /// Animation seconds, cloud toggle or star activity, seed offset and kelvin.
     #[uniform(2)]
     pub weather: Vec4,
+    /// Tiled rock slope and tone texture.
     #[texture(3)]
     #[sampler(4)]
     pub detail: Handle<Image>,
+    /// Quaternion taking world directions into body space.
     #[uniform(5)]
     pub inverse_rotation: Vec4,
+    /// Climate and biome palette uniforms.
     #[uniform(6)]
     pub climate: Climate,
+    /// Shared three-dimensional noise texture for clouds.
     #[texture(7, dimension = "3d")]
     #[sampler(8)]
     pub volume: Handle<Image>,
+    /// Current pressure systems and cloud layers.
     #[uniform(9)]
     pub forecast: crate::WeatherFrame,
+    /// Wave and tide uniforms for the current tick.
     #[uniform(10)]
     pub ocean: crate::Ocean,
+    /// Spatially indexed river segment buffer.
     #[storage(11, read_only)]
     pub rivers: Handle<bevy::render::storage::ShaderBuffer>,
+    /// Peak elevations for cloud clearance, shared by ground and sky.
     #[texture(12)]
     #[sampler(13)]
     pub relief: Option<Handle<Image>>,
+    /// CPU recipe used by the river system on the ground layer.
     pub planet: Option<crate::World>,
+    /// Enable straight-alpha blending for atmosphere or corona.
     pub blend: bool,
 }
 impl Material for Surface {
@@ -89,6 +110,7 @@ pub fn atmosphere_mesh() -> Mesh {
     shell
 }
 
+/// Generate the repeating normal and albedo detail texture.
 pub fn rock_map() -> Image {
     let mut image = Image::new(
         Extent3d {

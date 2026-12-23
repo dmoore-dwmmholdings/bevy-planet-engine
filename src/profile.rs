@@ -1,18 +1,26 @@
 //! Art direction and climate are independent of terrain sampling.
 use super::World;
 
+/// Large-scale landform generator, independent of the biome palette.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
 pub enum Terrain {
+    /// Continental plates with coastal plains and mountain belts.
     #[default]
     Continents,
+    /// Wind-carved sand ridges.
     Dunes,
+    /// Glaciated valleys and ice relief.
     Glaciers,
+    /// Volcanic cones with depressed summits.
     Calderas,
+    /// Narrow ridges and steep peaks.
     Spires,
+    /// Scattered low island chains.
     Islands,
 }
 impl Terrain {
+    /// All six landforms in the order used by the material shader.
     pub const ALL: [Self; 6] = [
         Self::Continents,
         Self::Dunes,
@@ -23,33 +31,49 @@ impl Terrain {
     ];
 }
 
+/// Coordinated climate, terrain and palette recipes. See [`Self::world`].
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
 pub enum Preset {
+    /// Earthlike oceans, forests and mountains.
     #[default]
     Temperate,
+    /// Dry dunes under a warm sky.
     Desert,
+    /// Glaciers and snow-covered highlands.
     Frozen,
+    /// Dark rock with molten lowlands.
     Volcanic,
+    /// Purple vegetation, steep spires and a pink atmosphere.
     Fungal,
+    /// Shallow seas and island chains.
     Lagoon,
 }
 
+/// Available recipes in palette order.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Profile {
+    /// Editable controls for generation, climate and rendering.
     pub terrain: Terrain,
     /// Palette choice, independent of the landform generator.
     pub palette: Preset,
+    /// Geometry generator, independent of [`Self::palette`].
     pub relief: f32,
+    /// Vertical displacement multiplier.
     pub frequency: f32,
     /// Offsets in normalized climate space.
     pub temperature: f32,
+    /// Spatial frequency multiplier. Higher values produce smaller features.
     pub moisture: f32,
     /// Packed sRGB, e.g. 0x51cfff.
     pub sky: u32,
+    /// Offset applied to the local moisture field.
     pub density: f32,
+    /// Atmospheric scattering multiplier.
     pub clouds: f32,
+    /// Overall cloud amount, from zero to two.
     pub weather: crate::WeatherSettings,
+    /// Storm evolution, wind and cloud layers.
     pub water: crate::WaterSettings,
     /// Strength of small-scale displacement and material texture.
     pub roughness: f32,
@@ -74,6 +98,7 @@ impl Default for Profile {
 }
 
 impl Preset {
+    /// Wave spectrum, physical scale and runoff.
     pub const ALL: [Self; 6] = [
         Self::Temperate,
         Self::Desert,
@@ -105,6 +130,7 @@ impl Preset {
             ],
         }
     }
+    /// Create a seeded world whose profile and sea level match this preset.
     pub fn world(self, seed: u32) -> World {
         use Terrain::*;
         let (terrain, sea, frequency, relief, temperature, moisture, sky, density, clouds) =

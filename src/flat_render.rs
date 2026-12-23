@@ -12,17 +12,21 @@ use std::collections::HashMap;
 /// Insert on a perspective Camera3d. Use a separate render layer per independent view.
 #[derive(Component, Clone, Copy, Debug)]
 pub struct FlatWorld {
+    /// Grid used for both rendered chunks and gameplay queries.
     pub terrain: FlatTerrain,
     /// Chunks on either side of the camera. Zero draws just the sky.
     pub radius: u32,
     /// Include decorative conifers in temperate and frozen climates.
     pub trees: bool,
+    /// Animation time in seconds.
     pub seconds: f32,
+    /// Advance the clock automatically when true.
     pub animate: bool,
     /// Direction from the ground to the sun.
     pub sun: Vec3,
 }
 impl FlatWorld {
+    /// Create a four-chunk-radius view using this terrain recipe.
     pub fn new(world: World) -> Self {
         Self {
             terrain: FlatTerrain::new(world),
@@ -76,6 +80,7 @@ impl FlatMaterial {
     }
 }
 
+/// Stream terrain, water and sky around each camera carrying [`FlatWorld`].
 pub struct FlatTerrainPlugin;
 impl Plugin for FlatTerrainPlugin {
     fn build(&self, app: &mut App) {

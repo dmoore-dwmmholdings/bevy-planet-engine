@@ -55,15 +55,20 @@ impl WeatherSettings {
 /// Regional intensity, independent of camera, terrain LOD and cloud wisps.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct Conditions {
+    /// Normalized local storm strength.
     pub storm: f32,
+    /// Normalized local rain intensity, independent of individual rendered shafts.
     pub precipitation: f32,
 }
 
+/// A snapshot of the moving pressure systems and visual cloud settings for one planet.
 #[derive(ShaderType, Debug, Default, Clone, Copy, PartialEq)]
 pub struct WeatherFrame {
     // Each system carries a unit center and a normalized intensity.
+    /// Body-local centers in XYZ and normalized strengths in W.
     pub systems: [Vec4; 4],
     // Weather seconds, signed wind displacement, haze multiplier, cloud amount.
+    /// Weather time, wind displacement, aerosol density and cloud amount.
     pub state: Vec4,
     /// Low, middle and high extinction multipliers and nominal base altitude.
     pub layers: Vec4,

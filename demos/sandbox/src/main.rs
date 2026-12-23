@@ -1,7 +1,7 @@
 //! Create a body, position its orbit on the XZ plane, then hand it to gravity.
 #[path = "../../common.rs"]
 mod common;
-#[path = "../../../src/editor.rs"]
+#[path = "../../editor.rs"]
 mod editor;
 #[cfg(test)]
 mod tests;

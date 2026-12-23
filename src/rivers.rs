@@ -6,22 +6,33 @@ use std::{cmp::Reverse, collections::BinaryHeap, f32::consts::TAU};
 /// A linear reservoir with one downstream neighbor. Directions are planet-local.
 #[derive(Debug)]
 pub struct Reach {
+    /// Upstream direction on the unit sphere.
     pub start: Vec3,
+    /// Downstream direction on the unit sphere.
     pub end: Vec3,
+    /// Index of the receiving reach, or `None` at an outlet.
     pub downstream: Option<usize>,
+    /// Volume held in this channel in cubic meters.
     pub storage_m3: f64,
+    /// Current outflow in cubic meters per second.
     pub discharge_m3_s: f64,
+    /// Mean channel flow speed in meters per second.
     pub speed_m_s: f32,
+    /// Remaining channel path length to the outlet in meters.
     pub distance_to_sea_m: f32,
+    /// Drainage level after filling local depressions.
     pub head: f32,
     cells: usize,
     length: f32,
     wet: f32,
 }
 
+/// Water volumes entering and leaving the network during one integration step.
 #[derive(Default, Debug)]
 pub struct Balance {
+    /// Total incoming volume in cubic meters.
     pub runoff_m3: f64,
+    /// Total volume discharged at outlets in cubic meters.
     pub outlet_m3: f64,
 }
 
@@ -34,6 +45,7 @@ pub struct RiverNetwork {
 }
 
 impl RiverNetwork {
+    /// Build a drainage graph. Cache it across simulation steps.
     pub fn new(world: World) -> Self {
         let mesh = world.mesh(Body::Planet, 95);
         let pos = mesh
@@ -135,9 +147,11 @@ impl RiverNetwork {
         net
     }
 
+    /// Channels ordered from outlets toward headwaters.
     pub fn reaches(&self) -> &[Reach] {
         &self.reaches
     }
+    /// Sum of the volumes held by all reaches, in cubic meters.
     pub fn storage_m3(&self) -> f64 {
         self.reaches.iter().map(|r| r.storage_m3).sum()
     }

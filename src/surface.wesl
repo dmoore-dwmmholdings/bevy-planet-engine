@@ -1,4 +1,8 @@
-import bevy_pbr::render::{forward_io::{VertexOutput,Vertex,decompress_vertex}, mesh_view_bindings::view,mesh_functions,view_transformations::position_world_to_clip};
+import bevy_pbr::render::{mesh_view_bindings::view,mesh_functions,view_transformations::position_world_to_clip};
+@if(PREPASS_PIPELINE)
+import bevy_pbr::prepass::io::{VertexOutput,Vertex,decompress_vertex};
+@if(!PREPASS_PIPELINE)
+import bevy_pbr::render::forward_io::{VertexOutput,Vertex,decompress_vertex};
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(0) var<uniform> center_radius: vec4f;
 @group(constants::MATERIAL_BIND_GROUP) @binding(1) var<uniform> sun_layer: vec4f;
@@ -16,6 +20,7 @@ struct Climate {
     brightness: f32,
     prop: vec4f,
     canopy_axes: array<vec4f,2>,
+    water_focus: vec4f,
 }
 @group(constants::MATERIAL_BIND_GROUP) @binding(6) var<uniform> env: Climate;
 
@@ -140,6 +145,11 @@ struct Sea {
 }
 @group(constants::MATERIAL_BIND_GROUP) @binding(10) var<uniform> sea: Sea;
 
+// Keep a minimum band for shoreline detail and widen it for large waves and tides.
+fn shore_limit() -> f32 {
+    return max(0.002,sea.tide[0].w/max(sea.scale.x,1.));
+}
+
 fn tide_m(p:vec3f)->f32 {
     let tensor_p=vec3f(dot(sea.tide[0].xyz,p),dot(sea.tide[1].xyz,p),dot(sea.tide[2].xyz,p));
     return dot(tensor_p,p);
@@ -187,7 +197,9 @@ fn vertex(input:Vertex)->VertexOutput {
     let v=decompress_vertex(input,input.instance_index);
     let model=mesh_functions::get_world_from_local(input.instance_index);
     var pos=v.position;
-    var normal=v.normal;
+    var normal=vec3f(0.0,1.0,0.0);
+    @if(!PREPASS_PIPELINE || VERTEX_NORMALS)
+    normal=v.normal;
     @if(VERTEX_UVS_A) {
         out.uv=v.uv;
         if env.prop.w==0.0 {
@@ -217,7 +229,10 @@ fn vertex(input:Vertex)->VertexOutput {
                 let delta=dir-normalize(eye);
                 let altitude=max(0.001,length(eye)-length(pos))*0.52;
                 let d=sqrt(dot(delta,delta)+altitude*altitude);
-                let coarse=smoothstep(0.52,0.80,d/max(env.style.z,0.000001));
+                // A second camera or a pending teleport can see the base
+                // shell outside the currently published refinement.
+                let coverage=length(vec4f(dir-env.water_focus.xyz,env.water_focus.w));
+                let coarse=smoothstep(0.52,0.80,max(d,coverage)/max(env.style.z,0.000001));
                 // At the edge of a refinement ring a terrain triangle can
                 // span both banks of a narrow tributary. Allow for the
                 // unresolved bank slope, fading to zero on the projected mesh.
@@ -231,7 +246,7 @@ fn vertex(input:Vertex)->VertexOutput {
                 let plume=max(0.0,-v.uv_b.x);
                 let sink=plume*plume*0.000012;
                 let fine=length(pos);
-                let base=select(length(v.normal),max(fine,length(v.normal)),still);
+                let base=select(length(normal),max(fine,length(normal)),still);
                 pos=dir*(mix(fine,base,coarse)+bias+select(0.0,0.000012,still)-sink);
             }
             if !ribbon && env.style.w>0. && sun_layer.w<1.5 {
@@ -244,7 +259,7 @@ fn vertex(input:Vertex)->VertexOutput {
                 }
                 out.uv.x+=shift;
             }
-            if !ribbon && sun_layer.w<0.5 && out.uv.x<0.002 && env.style.x!=3.0 {
+            if !ribbon && sun_layer.w<0.5 && out.uv.x<shore_limit() && env.style.x!=3.0 {
                 let p=normalize(pos);
                 let base=mesh_functions::mesh_position_local_to_world(model,vec4f(pos,1.0));
                 let dist=distance(view.world_position,base.xyz)/center_radius.w;
@@ -256,7 +271,15 @@ fn vertex(input:Vertex)->VertexOutput {
     }
     out.world_position=mesh_functions::mesh_position_local_to_world(model,vec4f(pos,1.0));
     out.position=position_world_to_clip(out.world_position.xyz);
+    @if(!PREPASS_PIPELINE || NORMAL_PREPASS_OR_DEFERRED_PREPASS)
     out.world_normal=mesh_functions::mesh_normal_local_to_world(normal,input.instance_index);
+    @if(PREPASS_PIPELINE && MOTION_VECTOR_PREPASS)
+    out.previous_world_position=mesh_functions::mesh_position_local_to_world(
+        mesh_functions::get_previous_world_from_local(input.instance_index),vec4f(pos,1.0));
+    @if(PREPASS_PIPELINE && UNCLIPPED_DEPTH_ORTHO_EMULATION) {
+        out.unclipped_depth=out.position.z;
+        out.position.z=min(out.position.z,1.0);
+    }
     @if(VERTEX_OUTPUT_INSTANCE_INDEX)
     out.instance_index=input.instance_index;
     return out;
@@ -512,20 +535,49 @@ fn cloud_density(q:vec3f,fine:bool,close:f32)->vec2f {
     return water*forecast.air.w;
 }
 
+// Intersect the sun ray with the dense part of each enabled deck. Uniform
+// spacing across the whole sky can put both fast samples in clear air.
+fn deck_depth(q:vec3f, sun:vec3f, path:f32, band:vec2f)->f32 {
+    let b=dot(q,sun);
+    let radii=1.0+band;
+    let t=clamp(sqrt(max(vec2f(0.),radii*radii+(b*b-dot(q,q))))-b,vec2f(0.),vec2f(path));
+    if t.y<=t.x {return 0.;}
+    return cloud_density(q+sun*(0.5*(t.x+t.y)),false,0.).x*(t.y-t.x);
+}
+
 // Sample along the actual light path so cloud shadows separate from
 // the cloud layer near the terminator.
 fn cloud_light(q:vec3f, surface:bool) -> f32 {
     let sun=sun_layer.xyz;
     let b=dot(q,sun);
     let top=1.+forecast.decks.w;
-    let path=clamp(sqrt(max(0.0,b*b+top*top-dot(q,q)))-b,0.0,0.15*forecast.air.z);
+    // Intersect the light ray with both cloud boundaries. At grazing
+    // angles the path can be many times the radial layer thickness.
+    let r2=dot(q,q);
+    let path=sqrt(max(0.,b*b+(top*top-r2)))-b;
+    let base=1.+forecast.layers.w-0.0015*forecast.air.z;
+    var start=0.;
+    if r2<base*base {
+        start=sqrt(max(0.,b*b+(base*base-r2)))-b;
+    }
     var depth=0.0;
-    // Sample all altitudes, biasing the shadow taps toward the cloud
-    // itself for interior lighting. Avoid wasting ground taps in clear air.
-    let gap=max(0.,1.+forecast.layers.w-0.002*forecast.air.z-length(q));
-    let start=min(path,gap/max(0.1,b+0.5*path));
     if start>=path {return 1.;}
-    let taps=select(6,2,weather.y==2.0);
+    if surface && weather.y==2.0 {
+        let scale=forecast.air.z;
+        // Match the centers of the low billows, altocumulus and cirrus
+        // envelopes in cloud_density. Clip each interval to the visible ray.
+        if forecast.layers.x>0. {
+            depth+=deck_depth(q,sun,path,forecast.layers.w+vec2f(0.,0.010)*scale);
+        }
+        if forecast.layers.y>0. {
+            depth+=deck_depth(q,sun,path,forecast.decks.x+vec2f(0.,0.008)*scale);
+        }
+        if forecast.layers.z>0. {
+            depth+=deck_depth(q,sun,path,forecast.decks.z+vec2f(0.0015,0.0075)*scale);
+        }
+        return 0.32+0.68*exp(-depth);
+    }
+    let taps=6;
     for(var j=0;j<taps;j++){
         let u=f32(j)/f32(taps);
         let v=(f32(j)+1.)/f32(taps);
@@ -602,7 +654,7 @@ fn moon(p: vec3f, n: vec3f, eye: vec3f, albedo: f32, range: f32, screen:vec2f, f
 // The surface and the transparent sky shell integrate the same medium
 // in local units. Directions point from the camera toward the fragment.
 fn air_density(radius: f32) -> vec2f {
-    if radius>forecast.air.y {return vec2f(0.);}
+    if radius<1. || radius>forecast.air.y {return vec2f(0.);}
     let h = max(0.0,radius-1.0)*forecast.air.w;
     return exp(-h*vec2f(6.0/0.07,295.0))*vec2f(1.0,forecast.state.z)*env.sky.w*forecast.air.w;
 }
@@ -626,7 +678,7 @@ fn sun_transmission(q: vec3f) -> vec3f {
     let t=path*vec4f(0.02,0.10,0.26,0.50);
     let r=sqrt(max(vec4f(0.),r2+t*(2.*b+t)));
     let h=max(vec4f(0.),r-1.)*forecast.air.w;
-    let w=select(vec4f(0.),vec4f(0.04,0.12,0.20,0.28),r<=vec4f(forecast.air.y));
+    let w=select(vec4f(0.),vec4f(0.04,0.12,0.20,0.28),(r>=vec4f(1.)) & (r<=vec4f(forecast.air.y)));
     let a=vec2f(dot(w,exp(-h*(6./0.07))),dot(w,exp(-h*295.)));
     let last=path*0.82;
     let od=a*vec2f(1.,forecast.state.z)*env.sky.w*forecast.air.w
@@ -649,8 +701,17 @@ fn atmosphere(end: vec3f, eye: vec3f, distance_to_eye: f32, jitter: f32) -> Tran
     if forecast.air.x<=0.0 || (!cloudy && env.sky.w<=0.0) { return result; }
     // Stop at the real displaced surface or far side of the air shell.
     let b=dot(end,eye);
-    let span=min(distance_to_eye,max(0.0,sqrt(max(0.0,b*b+forecast.air.y*forecast.air.y-dot(end,end)))-b));
-    let start=end+span*eye;
+    let r2=dot(end,end);
+    let outer=min(distance_to_eye,sqrt(max(0.,b*b+(forecast.air.y*forecast.air.y-r2)))-b);
+    // Ocean triangles can chord below sea level. Stop the march where
+    // the view ray enters water, keeping all steps in the visible air.
+    var inner=0.;
+    if r2<1. {
+        inner=sqrt(b*b+(1.-r2))-b;
+    }
+    let span=outer-inner;
+    if span<=0. {return result;}
+    let start=end+outer*eye;
     let mu=clamp(dot(-eye,sun_layer.xyz),-1.0,1.0);
     let rayleigh=0.75*(1.0+mu*mu);
     let mie=phase_hg(mu,0.76);
@@ -679,14 +740,14 @@ fn atmosphere(end: vec3f, eye: vec3f, distance_to_eye: f32, jitter: f32) -> Tran
         let sunlight=sun_transmission(q);
         var source=(molecular*rayleigh+aerosol*0.84*mie)*sunlight;
         if cloudy && r<1.+forecast.decks.w {
-            let close=1.0-smoothstep(0.045,0.28,distance_to_eye-span+along);
+            let close=1.0-smoothstep(0.045,0.28,distance_to_eye-outer+along);
             let water=cloud_density(q,true,close);
             if water.x+water.y>0.0 {
                 // Approximate interior darkening from local extinction in fast mode.
                 var light=1.0/(1.0+0.002*forecast.air.z*water.x);
                 if !fast && any(sunlight>vec3f(0.)) {light=cloud_light(q,false);}
                 let day=smoothstep(-0.19,0.43,dot(q,sun_layer.xyz));
-                let bounce=(vec3f(0.22)+0.15*env.sky.rgb)*(0.02+day)*(0.38+0.62*smoothstep(1.021,1.048,r));
+                let bounce=(vec3f(0.22)+0.15*env.sky.rgb)*(0.02+day)*(0.38+0.62*smoothstep(0.021,0.048,(r-1.)*forecast.air.w));
                 let direct=sunlight*(phase*light*1.42)*(1.0-0.5*close*(1.0-light));
                 source+=water.x*(bounce+direct)+water.y*(0.45*bounce+0.29*direct);
                 extinction+=water.x+water.y;
@@ -878,8 +939,12 @@ fn river(p:vec3f,eye:vec3f,pixel_width:f32,tangent:vec3f,bank:vec2f,flow:vec2f,s
 
 fn cursor_light(pixel:vec2f, footprint:f32, day:f32)->f32 {
     if env.brightness<=0.0 || day>=1.0 {return 0.0;}
-    let radius=min(env.light_radii.x*view.viewport.w,env.light_radii.y/max(1e-9,footprint));
-    let fade=smoothstep(0.55,1.0,distance(pixel,env.cursor)/radius);
+    // Compare in output pixels. The main pass may be smaller than the
+    // viewport, while both origins stay in physical target coordinates.
+    let scale=view.viewport.zw/view.main_pass_viewport.zw;
+    let delta=(pixel-view.main_pass_viewport.xy)*scale-(env.cursor-view.viewport.xy);
+    let radius=min(env.light_radii.x*view.viewport.w,env.light_radii.y*scale.y/max(1e-9,footprint));
+    let fade=smoothstep(0.55,1.0,length(delta)/radius);
     return env.brightness*(1.0-fade)*(1.0-day);
 }
 
@@ -920,7 +985,7 @@ fn planet(p: vec3f, n: vec3f, eye: vec3f, data: vec2f, range: f32, angular_pixel
     var waves:Swell;
     var level=0.0;
     let pixel=range*sea.scale.x*angular_pixel;
-    if data.x<0.002 && env.style.x!=3.0 {
+    if data.x<shore_limit() && env.style.x!=3.0 {
         waves=swell(p,pixel,eye/max(0.04,abs(dot(p,eye))));
         level=(tide_m(p)+waves.height)/sea.scale.x;
     }
@@ -1061,7 +1126,7 @@ fn corona(offset: vec3f, eye: vec3f) -> vec4f {
     return vec4f(stellar_tint()*2.0,clamp(intensity,0.0,1.0)*(1.0-smoothstep(1.34,1.54,r)));
 }
 
-@if(!AIR_PASS)
+@if(!AIR_PASS && !PREPASS_PIPELINE)
 @fragment
 fn fragment(in: VertexOutput) -> @location(0) vec4f {
     let pos = in.world_position.xyz;

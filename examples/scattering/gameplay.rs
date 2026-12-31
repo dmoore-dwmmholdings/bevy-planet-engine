@@ -218,11 +218,33 @@ mod tests {
     #[test]
     fn symbols_reuse_and_hide_without_leaving_phantom_blockers() {
         let mut app = App::new();
-        app.init_resource::<ViewStats>()
-            .add_systems(Update, fallbacks);
+        fn assert_current(
+            stats: Res<ViewStats>,
+            symbols: Query<(&Visibility, &Node), With<Symbol>>,
+        ) {
+            let visible: Vec<_> = symbols
+                .iter()
+                .filter(|(v, _)| **v == Visibility::Visible)
+                .collect();
+            assert_eq!(visible.len(), stats.fallbacks.len());
+            for (_, node) in visible {
+                assert_eq!(node.left, px(stats.fallbacks[0].0.x - 5.));
+            }
+        }
+        app.init_resource::<ViewStats>().add_systems(
+            PostUpdate,
+            (
+                assert_current.in_set(bevy::ui::UiSystems::Prepare),
+                assert_current
+                    .in_set(bevy::camera::visibility::VisibilitySystems::VisibilityPropagate),
+            ),
+        );
+        schedule_markers(&mut app);
         for layers in [vec![TREE, BOULDER], vec![BOULDER], vec![]] {
-            app.world_mut().resource_mut::<ViewStats>().fallbacks =
-                layers.iter().map(|&l| (Vec2::ONE, l)).collect();
+            app.world_mut().resource_mut::<ViewStats>().fallbacks = layers
+                .iter()
+                .map(|&l| (Vec2::splat(layers.len() as f32), l))
+                .collect();
             app.update();
             let w = app.world_mut();
             let mut q = w.query_filtered::<(&Visibility, &Text), With<Symbol>>();

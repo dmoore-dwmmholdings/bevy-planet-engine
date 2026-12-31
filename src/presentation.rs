@@ -30,6 +30,46 @@ impl PropPalette {
         )
     }
 
+    // Compare against the resident material so a released and later reused
+    // colour catches up even if other entries have already been refreshed.
+    fn refresh(&self, materials: &mut Assets<Surface>, source: &Surface) -> usize {
+        let mut writes = 0;
+        for (h, color) in &self.0 {
+            if matches!(h, Handle::Strong(handle) if std::sync::Arc::strong_count(handle)==1) {
+                continue;
+            }
+            let mut climate = source.climate.clone();
+            climate.set_prop(*color);
+            // Surface props bypass animated ocean, river and canopy shading.
+            // With clouds disabled only optical depth and haze use forecast.
+            if materials.get(h).is_some_and(|old| {
+                old.center_radius == source.center_radius
+                    && old.sun_layer == source.sun_layer
+                    && old.inverse_rotation == source.inverse_rotation
+                    && old.weather.yzw() == source.weather.yzw()
+                    && old.climate == climate
+                    && old.detail == source.detail
+                    && old.volume == source.volume
+                    && old.relief == source.relief
+                    && old.blend == source.blend
+                    && if source.weather.y == 0. {
+                        old.forecast.air == source.forecast.air
+                            && old.forecast.state.z == source.forecast.state.z
+                    } else {
+                        old.forecast == source.forecast
+                    }
+            }) {
+                continue;
+            }
+            let mut prop = source.clone();
+            prop.climate = climate;
+            prop.planet = None;
+            materials.insert(h.id(), prop).unwrap();
+            writes += 1;
+        }
+        writes
+    }
+
     /// Shared handle at the given zero-based palette index.
     pub fn material(&self, index: usize) -> MeshMaterial3d<Surface> {
         MeshMaterial3d(self.0[index].0.clone())
@@ -179,12 +219,7 @@ fn sync(
         if let Some(palette) = palette {
             let source = ground.clone();
             drop(ground);
-            for (h, color) in &palette.0 {
-                let mut prop = source.clone();
-                prop.climate.set_prop(*color);
-                prop.planet = None;
-                materials.insert(h.id(), prop).unwrap();
-            }
+            palette.refresh(&mut materials, &source);
         }
     }
 }
@@ -192,6 +227,44 @@ fn sync(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn palette_only_writes_used_changed_materials() {
+        let mut materials = Assets::<Surface>::default();
+        let mut source = Surface {
+            center_radius: Vec4::W,
+            sun_layer: Vec4::Y,
+            weather: Vec4::ZERO,
+            detail: default(),
+            inverse_rotation: Vec4::W,
+            climate: crate::Profile::default().into(),
+            volume: default(),
+            forecast: default(),
+            ocean: default(),
+            rivers: default(),
+            relief: None,
+            planet: None,
+            blend: false,
+        };
+        let palette = PropPalette::new(&materials, [Color::WHITE, Color::BLACK]);
+        let first = palette.material(0);
+        assert_eq!(palette.refresh(&mut materials, &source), 1);
+        source.weather.x = 3.;
+        source.forecast.state.x = 3.;
+        assert_eq!(palette.refresh(&mut materials, &source), 0);
+        drop(first);
+        source.sun_layer = Vec4::Z;
+        let _second = palette.material(1);
+        assert_eq!(palette.refresh(&mut materials, &source), 1);
+        let first = palette.material(0);
+        assert_eq!(palette.refresh(&mut materials, &source), 1);
+        assert_eq!(materials.get(&first.0).unwrap().sun_layer, Vec4::Z);
+        source.weather.y = 1.;
+        assert_eq!(palette.refresh(&mut materials, &source), 2);
+        source.forecast.state.x = 4.;
+        assert_eq!(palette.refresh(&mut materials, &source), 2);
+        assert_eq!(palette.refresh(&mut materials, &source), 0);
+    }
+
     #[test]
     fn transition_is_ranked_and_hysteretic() {
         let mut detail = PropDetail::default();

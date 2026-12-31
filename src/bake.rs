@@ -11,7 +11,7 @@ use bevy::{
 use std::io::{self, ErrorKind, Read, Write};
 
 // Change the version whenever generation or the packed layout changes.
-const MAGIC: &[u8; 8] = b"BPEPLN04";
+const MAGIC: &[u8; 8] = b"BPEPLN05";
 fn key(w: &World, sub: u16) -> [u32; 10] {
     let p = &w.profile;
     [
@@ -23,7 +23,7 @@ fn key(w: &World, sub: u16) -> [u32; 10] {
         p.roughness.to_bits(),
         p.moisture.to_bits(),
         p.water.runoff.to_bits(),
-        p.physics.radius_m.to_bits(),
+        p.physics.radius().to_bits(),
         sub as u32,
     ]
 }

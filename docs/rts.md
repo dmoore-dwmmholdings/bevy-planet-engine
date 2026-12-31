@@ -25,11 +25,17 @@ fn follow_cursor(window: Single<&Window, With<PrimaryWindow>>, mut light: ResMut
 }
 ```
 
-The light starts off. Passing `None` turns it off again. Use physical pixels from the top left of the render target, including any viewport offset. All planet views share this resource. The renderer uses the existing per-frame uniform update, so cursor motion leaves mesh and material handles alone.
+The light starts off. Passing `None` turns it off again. Use physical pixels from the top left of the render target, including any viewport offset. Keep using the output resolution when Bevy renders the main pass at a lower resolution. All planet views share this resource. The renderer uses the existing per-frame uniform update, so cursor motion leaves mesh and material handles alone.
 
 The defaults give a radius of 10% of viewport height, capped at approximately 0.15 planet radii using the local pixel footprint. The beam stays at 55% of direct sunlight through the inner 55% of its radius, then fades smoothly. Daylight suppresses it. The beam reveals relief and water colors visually. Your game still controls unit visibility and picking.
 
-For cheaper clouds from orbit, insert `bevy_planet_engine::CloudQuality::Fast` as a resource. This uses ten view samples, estimates interior shading from local density and reduces ground shadow samples from six to two. Expect more grain and less depth in the clouds. `CloudQuality::Full` remains the default. `SkySettings.clouds = false` disables both modes.
+For cheaper clouds from orbit, insert `bevy_planet_engine::CloudQuality::Fast` as a resource. This uses ten view samples, estimates interior shading from local density and samples each enabled cloud layer once for ground shadows. Expect more grain and less depth in the clouds. `CloudQuality::Full` remains the default. `SkySettings.clouds = false` disables both modes.
+
+## Restoring scatter changes in 0.3
+
+Generator version 2 keeps samples just inside their owning cell, including at cube-face edges. Keep the original `Slot.cell` as the owner. Check `PopulationRecipe::fingerprint()` when restoring changes or joining a multiplayer game. A 0.2 removal log returns `RestoreError::Incompatible`. Preserve the original save and validate each removal against the regenerated population before migrating it.
+
+The host must confirm that an object exists and can be removed. Peers can apply that trusted event with `Population::apply_removal` before loading the cell. The receiver checks the body, cell, layer and slot bounds without repeating floating-point placement. Run `cargo run --locked --release --example scatter_audit` to check replay and blocker queries.
 
 ## Remember a place on a moving world
 

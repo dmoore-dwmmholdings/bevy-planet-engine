@@ -10,7 +10,9 @@ use std::{
 };
 
 /// Include this in the save fingerprint alongside the terrain and layer settings.
-pub const VERSION: u32 = 1;
+pub const VERSION: u32 = 2;
+// Keep v1 random streams stable when only placement rules change.
+const STREAM_VERSION: u32 = 1;
 const N: u8 = 64;
 const STEP: f32 = FRAC_PI_2 / N as f32;
 
@@ -144,7 +146,7 @@ fn mix(mut x: u64) -> u64 {
 impl Slot {
     fn sample(self, seed: u32) -> Option<Candidate> {
         let key = [
-            VERSION,
+            STREAM_VERSION,
             seed,
             self.body,
             self.layer,
@@ -155,8 +157,11 @@ impl Slot {
         .fold(0u64, |k, v| mix(k ^ u64::from(v)));
         let draw = |stream: u64| (mix(key ^ stream) >> 40) as f32 / 16777216.;
         let (face, x, y) = self.cell.parts();
-        let u = tangent(x as f32 + draw(1));
-        let v = tangent(y as f32 + draw(2));
+        // Leave room for rounding through tangent, normalization and atan
+        // even next to the last column of a face (where 63 + draw can be 64).
+        let interior = |i: u8, t: f32| tangent(i as f32 + t.clamp(0.0001, 0.9999));
+        let u = interior(x, draw(1));
+        let v = interior(y, draw(2));
         let q = 1. + u * u + v * v;
         // Jacobian of the equal-angle projection, relative to the face centre.
         if draw(3) >= (1. + u * u) * (1. + v * v) / (q * q.sqrt()) {
@@ -367,6 +372,29 @@ mod tests {
             density: 0.85,
         })
     }
+    #[test]
+    fn rounded_face_edge_stays_in_its_owner() {
+        let slot = Slot {
+            body: 1,
+            layer: 12,
+            cell: Cell(18751),
+            index: 310,
+        };
+        assert_eq!(
+            Cell::containing(slot.sample(42).unwrap().direction),
+            slot.cell
+        );
+        for key in 0..6 * u16::from(N).pow(2) {
+            let id = Slot {
+                cell: Cell(key),
+                ..slot
+            };
+            if let Some(c) = id.sample(42) {
+                assert_eq!(Cell::containing(c.direction), id.cell);
+            }
+        }
+    }
+
     #[test]
     fn independent_batches_match_at_all_edges_and_corners() {
         let mut seams = 0;

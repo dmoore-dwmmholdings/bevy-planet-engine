@@ -34,7 +34,8 @@ pub struct Ocean {
     /// Amplitude (m), phase (rad), angular frequency (rad/s), and the
     /// summed slope variance from this frequency to the end of the band.
     pub waves: [Vec4; MODES],
-    /// Symmetric, trace-free equilibrium tide tensor, in meters.
+    /// XYZ hold the symmetric, trace-free equilibrium tide tensor in meters.
+    /// The first row's W stores a conservative shoreline bound in meters.
     pub tide: [Vec4; 3],
     /// Physical radius, tidal gain, river gain and surface gravity.
     pub scale: Vec4,
@@ -118,6 +119,8 @@ impl World {
         }
         let mut variance = 0.;
         for (a, w) in result.axes.iter().zip(&mut result.waves).rev() {
+            // Phase and pixel filtering cannot increase a mode beyond its amplitude.
+            result.tide[0].w += w.x.abs();
             variance += 0.5 * (a.w * w.x).powi(2);
             w.w = variance;
         }
@@ -135,6 +138,8 @@ impl Ocean {
         }
         let axis = offset / distance;
         let height = (self.scale.x * mass_ratio / distance.powi(3)).min(4.) * self.scale.y;
+        // Each source contributes at most its axial height.
+        self.tide[0].w += height;
         for (row, basis) in self.tide.iter_mut().zip([Vec3::X, Vec3::Y, Vec3::Z]) {
             *row += (0.5 * height * (3. * axis.dot(basis) * axis - basis)).extend(0.);
         }
@@ -165,6 +170,24 @@ impl Ocean {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn shoreline_bound_includes_low_gravity_crests_and_multiple_tides() {
+        let mut world = World {
+            seed: 42,
+            ..default()
+        };
+        world.profile.physics.radius_m = 20_000.;
+        let mut ocean = world.ocean(500.);
+        let crest = ocean.sample(Dir3::NEG_X).wave_m;
+        assert!(crest > 0.002 * ocean.scale.x);
+        let waves = ocean.tide[0].w;
+        assert!(waves >= crest);
+        ocean.add_tide(Vec3::X * 10., 0.1);
+        ocean.add_tide(Vec3::X * 10., 0.1);
+        assert!((ocean.tide[0].w - waves - 4.).abs() < 0.001);
+        assert!(ocean.sample(Dir3::NEG_X).elevation_m() <= ocean.tide[0].w);
+    }
+
     #[test]
     fn waves_have_physical_periods_and_speeds() {
         let mut w = World::default();

@@ -282,6 +282,11 @@ impl RiverNetwork {
             let flow = q as f32 / (scale * scale);
             let confinement = (r.speed_m_s - 0.55) / 3.45;
             r.width_m = scale * (12. * flow.powf(0.58) * (1.4 - 0.85 * confinement)).min(320.);
+            // Keep positive flows resolvable in unit-sphere f32 coordinates,
+            // including tapered source sections. Zero runoff stays dry.
+            if q > 0. {
+                r.width_m = r.width_m.max(self.radius * 0.000004);
+            }
             r.storage_m3 = q * (r.length * self.radius / r.speed_m_s) as f64;
             r.discharge_m3_s = q;
             if let Some(j) = r.downstream {

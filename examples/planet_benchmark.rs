@@ -1,31 +1,39 @@
 //! Fixed-seed, 1440x900 frame intervals during a round trip from orbit.
-//! cargo run --example planet_benchmark -- [--multi] [--clouds] [--contacts] [--tiles] [--repeat]
+//! cargo run --example planet_benchmark -- [--multi] [--clouds | --fast-clouds] [--contacts] [--tiles] [--repeat]
 //! --deformation replaces the sweep with matched desert runs without and with damage.
-//! Includes renderer pacing. Use the same machine, build and display for comparisons.
+//! --depth-prepass and --normal-prepass exercise the surface displacement pipelines.
+//! Includes renderer pacing. Use the same machine and build for comparisons.
 use bevy::{camera::RenderTarget, prelude::*, render::render_resource::TextureFormat};
 use bevy_planet_engine::{
-    Body, BodyKind, CelestialBody, Deformation, Impact, PlanetPlugin, Preset, Rivers, SkySettings,
-    TerrainLod, World,
+    Body, BodyKind, CelestialBody, CloudQuality, Deformation, Impact, PlanetPlugin, Preset, Rivers,
+    SkySettings, TerrainLod, World,
 };
 use std::time::Instant;
 
 fn main() -> AppExit {
     let mut app = App::new();
+    let fast = std::env::args().any(|arg| arg == "--fast-clouds");
+    if fast {
+        app.insert_resource(CloudQuality::Fast);
+    }
     if std::env::args().any(|arg| arg == "--tiles") {
         app.insert_resource(bevy_planet_engine::TiledWater);
     }
     app.add_plugins((
-        DefaultPlugins.set(WindowPlugin {
-            primary_window: Some(Window {
-                visible: false,
+        // The only target is an image. A hidden window can deadlock
+        // renderer shutdown on macOS when winit waits for its main thread.
+        DefaultPlugins
+            .set(WindowPlugin {
+                primary_window: None,
+                exit_condition: bevy::window::ExitCondition::DontExit,
                 ..default()
-            }),
-            ..default()
-        }),
+            })
+            .disable::<bevy::winit::WinitPlugin>(),
+        bevy::app::ScheduleRunnerPlugin::run_loop(std::time::Duration::ZERO),
         PlanetPlugin,
     ))
     .insert_resource(SkySettings {
-        clouds: std::env::args().any(|arg| arg == "--clouds"),
+        clouds: fast || std::env::args().any(|arg| arg == "--clouds"),
         animate: false,
         ..default()
     })
@@ -80,7 +88,7 @@ fn setup(mut commands: Commands, mut images: ResMut<Assets<Image>>) {
         TextureFormat::Bgra8UnormSrgb,
         None,
     ));
-    commands.spawn((
+    let mut camera = commands.spawn((
         Camera3d::default(),
         RenderTarget::from(target),
         Transform::from_xyz(0., 0., 7.),
@@ -89,6 +97,12 @@ fn setup(mut commands: Commands, mut images: ResMut<Assets<Image>>) {
             ..default()
         }),
     ));
+    if std::env::args().any(|a| a == "--depth-prepass") {
+        camera.insert(bevy::core_pipeline::prepass::DepthPrepass);
+    }
+    if std::env::args().any(|a| a == "--normal-prepass") {
+        camera.insert(bevy::core_pipeline::prepass::NormalPrepass);
+    }
 }
 // Source payload only. Driver alignment and staging buffers are excluded.
 #[derive(Default, Resource)]
@@ -168,6 +182,7 @@ fn sweep(
     rivers: Query<&Rivers>,
     lod: Query<&TerrainLod>,
     settings: Res<SkySettings>,
+    quality: Res<CloudQuality>,
     mut uploads: ResMut<Uploads>,
     mut run: Local<Run>,
     mut exit: MessageWriter<AppExit>,
@@ -232,7 +247,13 @@ fn sweep(
         println!(
             "{} planets clouds {} peak extra {} frame ms p50 {:.2} p95 {:.2} p99 {:.2} max {:.2}",
             rivers.iter().count(),
-            settings.clouds,
+            if !settings.clouds {
+                "off"
+            } else if *quality == CloudQuality::Fast {
+                "fast"
+            } else {
+                "full"
+            },
             run.peak,
             run.ms[119],
             run.ms[227],

@@ -11,6 +11,12 @@ Generate planets, moons and stars in Bevy. Start with a seed and a few settings,
 
 [API reference](https://docs.rs/bevy-planet-engine) · [Viewer guide](https://github.com/dmoore-dwmmholdings/bevy-planet-engine/blob/main/GUIDE.md) · [Cinematic tour](https://github.com/dmoore-dwmmholdings/bevy-planet-engine/blob/main/docs/cinematic.md) · [Examples](https://github.com/dmoore-dwmmholdings/bevy-planet-engine/tree/main/examples)
 
+## Upgrading from 0.2.x
+
+- Regenerate BPEPLN04 planet caches. Version 0.3 writes BPEPLN05 because river paths and carved beds have changed.
+- Keep a backup of saved scatter changes. The new placement rules use `scatter::VERSION == 2`. Migrate version 1 removals explicitly or start a new population. Loading an incompatible save leaves the current population intact.
+- Games using custom surface shaders should update the climate uniform layout and apply the same displacement in the depth and normal prepasses. See the [verification guide](https://github.com/dmoore-dwmmholdings/bevy-planet-engine/blob/main/GUIDE.md#verify) for GPU checks.
+
 ## Upgrading from 0.1.x
 
 Version 0.2 moves `radius_m` and `gravity_m_s2` from `profile.water` to `profile.physics`. Use `Some(9.81)` to retain the old fixed gravity, or `None` to derive gravity from radius. Convert stored cloud base values by dividing by 0.07. See the [weather guide](https://github.com/dmoore-dwmmholdings/bevy-planet-engine/blob/main/docs/weather.md#atmosphere-height) for shell height and the [cursor lighting example](https://github.com/dmoore-dwmmholdings/bevy-planet-engine/blob/main/docs/rts.md#reveal-terrain-under-the-cursor) for replacing shader patches.
@@ -22,7 +28,7 @@ For a Bevy 0.20.1 project, run `cargo add bevy-planet-engine`. If you're startin
 ```toml
 [dependencies]
 bevy = "0.20.1"
-bevy-planet-engine = "0.2.0"
+bevy-planet-engine = "0.3.0"
 ```
 
 Let's start with a chain of islands. The Lagoon preset gives you warm shallows and a turquoise sky. The seed determines where the islands form, so you can come back to the same coastline as you experiment.

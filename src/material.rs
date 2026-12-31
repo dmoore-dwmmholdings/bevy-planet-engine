@@ -14,7 +14,7 @@ pub fn register_surface_shader(app: &mut App) {
 }
 
 /// Packed linear colors and atmosphere controls derived from a [`Profile`].
-#[derive(ShaderType, Clone, Debug)]
+#[derive(ShaderType, Clone, Debug, PartialEq)]
 pub struct Climate {
     sky: Vec4,
     climate: Vec4,
@@ -25,6 +25,7 @@ pub struct Climate {
     brightness: f32,
     prop: Vec4,
     canopy_axes: [Vec4; 2],
+    water_focus: Vec4,
 }
 
 impl Climate {
@@ -35,11 +36,26 @@ impl Climate {
     pub(crate) fn set_canopy(&mut self, axes: [Vec4; 2]) {
         self.canopy_axes = axes;
     }
+    // Match the volcanic branch and shore_limit() in surface.wesl.
+    pub(crate) fn shore_limit(&self, ocean: &crate::Ocean) -> f32 {
+        if self.style.x == crate::Preset::Volcanic as u8 as f32 {
+            0.
+        } else {
+            (ocean.tide[0].w / ocean.scale.x.max(1.)).max(0.002)
+        }
+    }
+
     pub(crate) fn set_prop(&mut self, color: Vec3) {
+        // Props never sample terrain-only overlays.
+        self.set_canopy([Vec4::ZERO; 2]);
+        self.set_deformation(0.);
+        self.style.z = 0.;
+        self.water_focus = Vec4::ZERO;
         self.prop = color.extend(1.);
     }
 
-    pub(crate) fn set_river_ring(&mut self, radius: f32) {
+    pub(crate) fn set_river_ring(&mut self, (radius, focus): (f32, Vec4)) {
+        self.water_focus = focus;
         self.style.z = radius;
     }
 
@@ -72,6 +88,7 @@ impl From<Profile> for Climate {
             brightness: 0.,
             prop: Vec4::ZERO,
             canopy_axes: [Vec4::ZERO; 2],
+            water_focus: Vec4::ZERO,
             sky: rgb(p.sky).extend(p.density.clamp(0., 3.)),
             climate: Vec4::new(
                 p.temperature,
@@ -132,6 +149,38 @@ pub struct Surface {
     pub blend: bool,
 }
 impl Material for Surface {
+    // Use the same displacement code for depth, normal and shadow passes.
+    fn prepass_vertex_shader() -> ShaderRef {
+        Self::vertex_shader()
+    }
+
+    fn specialize(
+        _: &bevy::pbr::MaterialPipeline,
+        descriptor: &mut bevy::render::render_resource::RenderPipelineDescriptor,
+        layout: &bevy::mesh::MeshVertexBufferLayoutRef,
+        _: bevy::pbr::MaterialPipelineKey<Self>,
+    ) -> Result<(), bevy::render::render_resource::SpecializedMeshPipelineError> {
+        let vertex = &mut descriptor.vertex;
+        // Depth-only pipelines normally skip normals. Water stores its
+        // projected radius there, so bind the same buffer field in both passes.
+        if vertex.shader_defs.contains(&"PREPASS_PIPELINE".into())
+            && !vertex.shader_defs.contains(&"VERTEX_NORMALS".into())
+            && layout.0.contains(Mesh::ATTRIBUTE_NORMAL)
+            && layout.0.contains(Mesh::ATTRIBUTE_UV_1)
+            && !layout.0.contains(Mesh::ATTRIBUTE_COLOR)
+        {
+            let normal = layout
+                .0
+                .get_layout(&[Mesh::ATTRIBUTE_NORMAL.at_shader_location(3)])?;
+            vertex.buffers[0].attributes.extend(normal.attributes);
+            vertex.shader_defs.extend([
+                "NORMAL_PREPASS_OR_DEFERRED_PREPASS".into(),
+                "VERTEX_NORMALS".into(),
+            ]);
+        }
+        Ok(())
+    }
+
     fn vertex_shader() -> ShaderRef {
         Self::fragment_shader()
     }
@@ -304,6 +353,18 @@ pub fn cloud_relief(mesh: &Mesh) -> Image {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn contact_band_matches_palette_and_tides() {
+        let mut ocean = crate::Ocean::default();
+        ocean.scale.x = 100_000.;
+        let climate = Climate::from(Profile::default());
+        assert_eq!(climate.shore_limit(&ocean), 0.002);
+        ocean.tide[0].w = 400.;
+        assert_eq!(climate.shore_limit(&ocean), 0.004);
+        let volcanic = Climate::from(crate::Preset::Volcanic.world(42).profile);
+        assert_eq!(volcanic.shore_limit(&ocean), 0.);
+    }
+
     #[test]
     fn prop_and_canopy_overrides_are_local_to_the_body_material() {
         let mut ground = Climate::from(Profile::default());

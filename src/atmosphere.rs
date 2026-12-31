@@ -129,6 +129,24 @@ mod tests {
     use bevy::prelude::Dir3;
 
     #[test]
+    fn cache_identity_uses_the_same_effective_radius_as_physics() {
+        let fingerprint = |w: &World| {
+            crate::scatter::PopulationRecipe::new(w, crate::Body::Planet, 1, 1., &[], 0)
+                .fingerprint()
+        };
+        for raw in [f32::NAN, f32::INFINITY, 100., 50_000_000.] {
+            let mut world = World::default();
+            world.profile.physics.radius_m = raw;
+            let mut resolved = world;
+            resolved.profile.physics.radius_m = world.profile.physics.radius();
+            assert!(world.same_surface(&world));
+            assert!(world.same_surface(&resolved));
+            assert_eq!(world.planet_cache_name(8), resolved.planet_cache_name(8));
+            assert_eq!(fingerprint(&world), fingerprint(&resolved));
+        }
+    }
+
+    #[test]
     fn all_presets_derive_gravity_and_height() {
         for preset in Preset::ALL {
             let mut world = preset.world(42);

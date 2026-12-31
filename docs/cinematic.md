@@ -75,7 +75,7 @@ Dense triangles can run the same expensive cloud calculation several times at a 
 
 The [shader](../src/surface.wesl) rejects samples outside cloud envelopes and storm ranges, skips self-shadowing in complete darkness and evaluates four independent solar samples together. Full quality keeps the same 24–84 view steps, six cloud shadow taps, five atmospheric light samples and close-range noise layers. There is no temporal reuse or cloud upscaling. At silhouettes the pass estimates the covered depth from foreground samples, so edge colors can differ from forward shading.
 
-On an Apple M5 Pro using Metal at 2880 × 1714, two release builds sampled 24 intervals at the same times in each shot. Across all 312 intervals, mean frame time fell from 75.1 to 43.3 ms (13.3 to 23.1 fps). A 60 fps frame needs 16.7 ms. Dense cloud views still exceed that budget.
+The following measurements predate 0.3.0. On an Apple M5 Pro using Metal at 2880 × 1714, two release builds sampled 24 intervals at the same times in each shot. Across all 312 intervals, mean frame time fell from 75.1 to 43.3 ms (13.3 to 23.1 fps). A 60 fps frame needs 16.7 ms. Dense cloud views still exceed that budget.
 
 | Shot | Previous native fps | Optimized native fps |
 | --- | ---: | ---: |

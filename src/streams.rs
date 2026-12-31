@@ -7,7 +7,7 @@ use crate::{
 use bevy::{
     asset::RenderAssetUsages,
     camera::primitives::Aabb,
-    camera::visibility::{RenderLayers, VisibilityRange},
+    camera::visibility::{NoAutoAabb, RenderLayers, VisibilityRange},
     mesh::{Indices, PrimitiveTopology},
     prelude::*,
     tasks::{AsyncComputeTaskPool, Task, futures::check_ready},
@@ -249,12 +249,13 @@ struct Base {
 
 impl Base {
     fn read(mesh: &Mesh) -> Option<Self> {
-        let Indices::U32(indices) = mesh.indices()? else {
+        let Indices::U32(indices) = mesh.try_indices().ok()? else {
             return None;
         };
         Some(Self {
             positions: mesh
-                .attribute(Mesh::ATTRIBUTE_POSITION)?
+                .try_attribute(Mesh::ATTRIBUTE_POSITION)
+                .ok()?
                 .as_float3()?
                 .to_vec(),
             indices: indices.clone(),
@@ -336,7 +337,6 @@ impl Base {
 }
 
 struct Built {
-    bake: Arc<Bake>,
     meshes: Vec<(Mesh, Aabb)>,
 }
 
@@ -344,7 +344,8 @@ struct Built {
 #[derive(Component)]
 pub struct Rivers {
     task: Option<Task<Built>>,
-    current: Option<Arc<Bake>>,
+    bake: Arc<Bake>,
+    published: bool,
     recipe: World,
     water: Vec<Entity>,
 }
@@ -354,24 +355,27 @@ impl Rivers {
     pub fn new(world: World) -> Self {
         Self {
             task: None,
-            current: None,
+            bake: crate::channels::reserve(world),
+            published: false,
             recipe: world,
             water: Vec::new(),
         }
     }
     /// Whether the initial network is still being built.
     pub fn pending(&self) -> bool {
-        self.current.is_none()
+        !self.published
     }
     /// Current channel states once generation completes.
     pub fn network(&self) -> Option<&RiverNetwork> {
-        self.current.as_ref().map(|c| &c.get().unwrap().network)
+        self.published.then(|| &self.bake.get().unwrap().network)
     }
     /// Generated standing water. Empty on dry worlds and while pending.
     pub fn lakes(&self) -> &[crate::Lake] {
-        self.current
-            .as_ref()
-            .map_or(&[], |b| &b.get().unwrap().lakes)
+        if self.published {
+            &self.bake.get().unwrap().lakes
+        } else {
+            &[]
+        }
     }
     /// First water child, absent during generation and on dry worlds.
     pub fn water_entity(&self) -> Option<Entity> {
@@ -427,7 +431,7 @@ fn publish(
         if !state.recipe.same_surface(&world) {
             *state = Rivers::new(world);
         }
-        if state.current.is_none() && state.task.is_none() {
+        if !state.published && state.task.is_none() {
             // A late rebake must use the complete base, even when the
             // displayed mesh omits a separately refined cap.
             let handle = sources
@@ -442,9 +446,9 @@ fn publish(
                 None
             };
             let tiled = tiled.is_some();
+            let bake = state.bake.clone();
             state.task = Some(AsyncComputeTaskPool::get().spawn(async move {
-                let bake = crate::channels::shared(world);
-                let mut ribbon = Ribbon::build(bake.get().unwrap());
+                let mut ribbon = Ribbon::build(bake.get_or_init(|| Channels::new(world)));
                 if !ribbon.indices.is_empty() {
                     if let Some(base) = base {
                         base.project(&mut ribbon);
@@ -464,14 +468,14 @@ fn publish(
                         (t.into_mesh().unwrap(), bounds)
                     })
                     .collect();
-                Built { bake, meshes }
+                Built { meshes }
             }));
         }
         if let Some(task) = &mut state.task
             && let Some(built) = check_ready(task)
         {
             state.task = None;
-            state.current = Some(built.bake);
+            state.published = true;
             state.water = built
                 .meshes
                 .into_iter()
@@ -480,6 +484,7 @@ fn publish(
                         .spawn((
                             Water,
                             bounds,
+                            NoAutoAabb,
                             VisibilityRange::abrupt(0., f32::MAX),
                             ChildOf(parent),
                             Mesh3d(meshes.add(mesh)),
@@ -492,10 +497,15 @@ fn publish(
     }
 }
 
+type WaterParent = (
+    &'static Rivers,
+    Option<&'static MeshMaterial3d<Surface>>,
+    Option<&'static RenderLayers>,
+);
 type WaterChild = (
     Entity,
     &'static ChildOf,
-    &'static MeshMaterial3d<Surface>,
+    Option<&'static MeshMaterial3d<Surface>>,
     Option<&'static RenderLayers>,
 );
 
@@ -503,7 +513,7 @@ type WaterChild = (
 // are not inherited. Discard stale children when an editor replaces Rivers.
 fn sync_water(
     mut commands: Commands,
-    parents: Query<(&Rivers, &MeshMaterial3d<Surface>, Option<&RenderLayers>)>,
+    parents: Query<WaterParent>,
     water: Query<WaterChild, With<Water>>,
 ) {
     for (id, parent, material, layers) in &water {
@@ -514,8 +524,13 @@ fn sync_water(
         if !state.water.contains(&id) {
             commands.entity(id).try_despawn();
         } else {
-            if material.0 != desired.0 {
-                commands.entity(id).insert(desired.clone());
+            // Preserve GPU-only meshes through temporary material swaps.
+            if let Some(desired) = desired {
+                if material.is_none_or(|m| m.0 != desired.0) {
+                    commands.entity(id).insert(desired.clone());
+                }
+            } else if material.is_some() {
+                commands.entity(id).remove::<MeshMaterial3d<Surface>>();
             }
             if layers != mask {
                 if let Some(mask) = mask {
@@ -539,7 +554,7 @@ fn sync_refinement(
         {
             surface
                 .climate
-                .set_river_ring(lod.map_or(0., TerrainLod::water_ring));
+                .set_river_ring(lod.map_or((0., Vec4::ZERO), TerrainLod::water_focus));
             // Per-view distance culling in world units. Even a 320 m
             // channel on the reference world is subpixel at this distance.
             let end = surface.center_radius.w.abs() * 12.;
@@ -559,6 +574,31 @@ fn sync_refinement(
 mod tests {
     use super::*;
     use crate::{Body, channels::STEPS};
+
+    #[test]
+    fn late_water_can_skip_extracted_base_geometry() {
+        let mut mesh = World::default().mesh(Body::Moon, 8);
+        mesh.asset_usage = RenderAssetUsages::RENDER_WORLD;
+        assert!(Base::read(&mesh).is_some());
+        let _gpu = mesh.take_gpu_data().unwrap();
+        assert!(Base::read(&mesh).is_none());
+    }
+
+    #[test]
+    fn pending_rivers_pin_their_planet() {
+        let a = World {
+            seed: 301,
+            ..default()
+        };
+        let sampler = a.sampler(Body::Planet);
+        let weak = Arc::downgrade(sampler.channels.as_ref().unwrap());
+        let pending = Rivers::new(a);
+        drop(sampler);
+        let _other = Rivers::new(World { seed: 302, ..a });
+        assert!(pending.pending());
+        assert!(Arc::ptr_eq(&pending.bake, &weak.upgrade().unwrap()));
+        assert!(Arc::ptr_eq(&pending.bake, &crate::channels::shared(a)));
+    }
 
     #[test]
     fn water_follows_layer_changes_and_replacement() {
@@ -627,6 +667,29 @@ mod tests {
         app.world_mut().entity_mut(parent).remove::<RenderLayers>();
         app.update();
         assert!(app.world().get::<RenderLayers>(water).is_none());
+        assert!(
+            tiles
+                .iter()
+                .all(|&id| app.world().get::<NoAutoAabb>(id).is_some())
+        );
+        app.world_mut()
+            .entity_mut(parent)
+            .remove::<MeshMaterial3d<Surface>>();
+        app.update();
+        assert!(
+            tiles
+                .iter()
+                .all(|&id| app.world().get::<MeshMaterial3d<Surface>>(id).is_none())
+        );
+        app.world_mut()
+            .entity_mut(parent)
+            .insert(MeshMaterial3d(material.clone()));
+        app.update();
+        assert!(
+            tiles
+                .iter()
+                .all(|&id| app.world().get::<MeshMaterial3d<Surface>>(id).unwrap().0 == material)
+        );
         let mut dry = world;
         dry.profile.water.runoff = 0.;
         app.world_mut()
@@ -684,6 +747,19 @@ mod tests {
                         assert!(c.span_m > 0. && c.slope.is_finite());
                         assert!(c.banks.iter().all(|&p| sampler.site(p).depth == 0.));
                     }
+                }
+                for (i, s) in map.segments.iter().enumerate() {
+                    if s.a.level <= 0.000002 {
+                        continue;
+                    }
+                    let p = Dir3::new(s.a.point + s.b.point).unwrap();
+                    assert_ne!(
+                        sampler.water_at(p).kind,
+                        crate::WaterKind::Ocean,
+                        "{preset:?} {seed} offshore {i} {:?} {:?}",
+                        s.a.level,
+                        s.b.level
+                    );
                 }
                 let count = ribbon.indices.len();
                 let tiles = ribbon.tiles();

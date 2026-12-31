@@ -247,8 +247,8 @@ impl Viewer {
         let axis = MOON.cross(Vec3::Z).normalize();
         Quat::from_axis_angle(axis, self.time * std::f32::consts::TAU / 240.) * MOON
     }
-    fn ocean(&self) -> bevy_planet_engine::Ocean {
-        let mut sea = self.world.ocean(self.time);
+    fn ocean(&self, world: World) -> bevy_planet_engine::Ocean {
+        let mut sea = world.ocean(self.time);
         sea.add_tide(self.moon(), 0.01);
         sea.add_tide(self.sun_dir() * 300., 250.);
         sea
@@ -256,11 +256,11 @@ impl Viewer {
     fn sun_dir(&self) -> Vec3 {
         Vec3::new(self.sun.sin(), 0.48, self.sun.cos()).normalize()
     }
-    fn weather(&self) -> Vec4 {
+    fn weather(&self, world: World) -> Vec4 {
         Vec4::new(
             self.time,
             self.clouds as u8 as f32,
-            (self.world.seed % 65536) as f32 * 0.013,
+            (world.seed % 65536) as f32 * 0.013,
             0.0,
         )
     }
@@ -457,12 +457,12 @@ fn setup(
             // Atmosphere density uses altitude above the planet's unit radius.
             center_radius: center.extend(if layer == Layer::Air { 1.0 } else { radius }),
             sun_layer: v.sun_dir().extend(layer as u8 as f32),
-            weather: v.weather(),
+            weather: v.weather(v.world),
             detail: detail.clone(),
             volume: volume.clone(),
             relief: Some(relief.clone()),
             forecast: v.world.weather(v.time),
-            ocean: v.ocean(),
+            ocean: v.ocean(v.world),
             rivers: empty.clone(),
             planet: Some(v.world),
             inverse_rotation: Vec4::W,
@@ -795,9 +795,11 @@ fn animate(
     if v.moving {
         v.time += time.delta_secs();
     }
+    // Publish dimensions, weather and water together with their terrain bake.
+    let world = generation.displayed;
     for (layer, mut vis, mut transform) in &mut layers {
         if *layer == Layer::Air {
-            transform.scale = Vec3::splat(v.world.atmosphere().outer_radius);
+            transform.scale = Vec3::splat(world.atmosphere().outer_radius);
         }
         if *layer == Layer::Moon {
             transform.translation = v.moon();
@@ -809,18 +811,18 @@ fn animate(
             _ => Visibility::Visible,
         };
     }
-    let sea = v.ocean();
+    let sea = v.ocean(world);
     for (_, s) in surfaces.iter_mut() {
         s.ocean = sea;
         s.relief = Some(generation.relief.clone());
-        s.planet = Some(generation.displayed);
+        s.planet = Some(world);
         if s.sun_layer.w == 1. {
             s.center_radius = v.moon().extend(RADIUS);
         }
         s.sun_layer = v.sun_dir().extend(s.sun_layer.w);
-        s.weather = v.weather();
-        s.forecast = v.world.weather(v.time);
-        s.climate = v.world.profile.into();
+        s.weather = v.weather(world);
+        s.forecast = world.weather(v.time);
+        s.climate = world.profile.into();
     }
 }
 
@@ -857,7 +859,9 @@ fn update_hud(
             );
             let next = if v.focus == Focus::Planet {
                 let dir = Quat::from_euler(EulerRot::YXZ, v.yaw, v.pitch, 0.) * Vec3::Z;
-                let sample = v.ocean().sample(Dir3::new(dir).unwrap());
+                let sample = v
+                    .ocean(generation.displayed)
+                    .sample(Dir3::new(dir).unwrap());
                 format!(
                     "{next}    /    TIDE  {:+.2} m    /    WAVE  {:+.2} m",
                     sample.tide_m, sample.wave_m
@@ -989,6 +993,65 @@ mod tests {
         let v = app.world().resource::<Viewer>();
         assert_eq!(v.focus, Focus::Pair);
         assert_eq!(v.world, World::default());
+    }
+
+    #[test]
+    fn shell_and_materials_follow_the_displayed_generation() {
+        let mut app = App::new();
+        let displayed = World::default();
+        let mut pending = displayed;
+        pending.profile.physics.radius_m = 6_371_000.;
+        app.init_resource::<Time>()
+            .init_resource::<Assets<Surface>>()
+            .insert_resource(Viewer {
+                world: pending,
+                moving: false,
+                ..default()
+            })
+            .insert_resource(Generation {
+                displayed,
+                relief: default(),
+                task: None,
+            })
+            .add_systems(Update, animate);
+        let air = app
+            .world_mut()
+            .spawn((Layer::Air, Transform::default(), Visibility::Visible))
+            .id();
+        let material = app
+            .world_mut()
+            .resource_mut::<Assets<Surface>>()
+            .add(Surface {
+                center_radius: Vec4::W,
+                sun_layer: Vec4::ZERO,
+                weather: default(),
+                detail: default(),
+                volume: default(),
+                relief: None,
+                forecast: default(),
+                ocean: default(),
+                rivers: default(),
+                planet: None,
+                inverse_rotation: Vec4::W,
+                climate: displayed.profile.into(),
+                blend: true,
+            });
+        for world in [displayed, pending] {
+            app.world_mut().resource_mut::<Generation>().displayed = world;
+            app.update();
+            let surface = app
+                .world()
+                .resource::<Assets<Surface>>()
+                .get(&material)
+                .unwrap();
+            let time = app.world().resource::<Viewer>().time;
+            assert_eq!(surface.forecast, world.weather(time));
+            assert_eq!(surface.ocean.scale.x, world.profile.physics.radius());
+            assert_eq!(
+                app.world().get::<Transform>(air).unwrap().scale,
+                Vec3::splat(world.atmosphere().outer_radius)
+            );
+        }
     }
 
     #[test]

@@ -217,6 +217,7 @@ struct Node {
 #[derive(Clone)]
 pub struct GroundIndex {
     shell: Option<(Arc<GroundIndex>, CapBounds)>,
+    pub(crate) shoreline: f32,
     pub(crate) craters: Option<Arc<crate::deformation::Craters>>,
     mesh: Arc<GroundMesh>,
 }
@@ -300,6 +301,7 @@ impl GroundIndex {
         Self {
             mesh: Arc::new(index),
             shell: None,
+            shoreline: 0.002,
             craters: None,
         }
     }
@@ -534,6 +536,8 @@ impl GroundIndex {
             return Err(ContactError::InvalidInput);
         }
         let [x, y, up] = frame.transpose().to_cols_array_2d().map(Vec3::from);
+        // Volcanic planets clip submerged beds but skip wave displacement.
+        let shoreline = self.shoreline;
         for (part, cut) in
             std::iter::once((self, None)).chain(self.shell.as_ref().map(|(s, b)| (&**s, Some(b))))
         {
@@ -572,7 +576,7 @@ impl GroundIndex {
                         continue;
                     }
                     let mut shore = part.body == Body::Planet
-                        && vertices.iter().any(|v| v.bed[0].min(v.bed[1]) < 0.002);
+                        && vertices.iter().any(|v| v.bed[0].min(v.bed[1]) < shoreline);
                     let drawn = vertices.map(|v| {
                         let (pos, bed) = v.drawn(eye);
                         let Some(field) = &self.craters else {
@@ -584,7 +588,7 @@ impl GroundIndex {
                             return pos;
                         }
                         if part.body == Body::Planet {
-                            shore |= bed + offset < 0.002;
+                            shore |= bed + offset < shoreline;
                             pos + dir * ((bed + offset).max(0.) - bed.max(0.))
                         } else {
                             pos + dir * offset
@@ -757,6 +761,22 @@ mod tests {
         .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, vec![[0.01, 0.]; vertices.len()])
         .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, vertices)
         .with_inserted_indices(Indices::U32(indices))
+    }
+
+    #[test]
+    fn dry_volcanic_shore_accepts_low_ground_but_rejects_submerged_beds() {
+        for elevation in [0.001, -0.001] {
+            let mut mesh = strip(|_| 0.);
+            mesh.insert_attribute(
+                Mesh::ATTRIBUTE_UV_0,
+                vec![[elevation, 0.]; mesh.count_vertices()],
+            );
+            let mut index = GroundIndex::build(&mesh, Body::Planet);
+            let eye = Vec3::Z * 1.25;
+            assert_eq!(index.seat(Dir3::Z, eye, TREE).unwrap_err(), Shoreline);
+            index.shoreline = 0.;
+            assert_eq!(index.seat(Dir3::Z, eye, TREE).is_ok(), elevation > 0.);
+        }
     }
 
     #[test]

@@ -215,7 +215,7 @@ impl World {
         self.same_landscape(other)
             && self.profile.moisture == other.profile.moisture
             && self.profile.water.runoff == other.profile.water.runoff
-            && self.profile.physics.radius_m == other.profile.physics.radius_m
+            && self.profile.physics.radius() == other.profile.physics.radius()
     }
 
     /// Compare the underlying terrain before river carving. For spherical

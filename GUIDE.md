@@ -150,7 +150,9 @@ cargo run --locked -- --planet --seed 2048 --altitude 0.022 --yaw -40 --tilt 72 
 
 From orbit, you're looking at the original mesh. Once the camera comes within 1.58 radii of the center, `PlanetPlugin` starts splitting edges around the point directly below you. It samples the new vertices with the same terrain function you can call from your own code. As you pull back, the plugin restores the original mesh.
 
-The GPU blends newly split edges from the parent triangle to their sampled position. Normals and terrain attributes move with them. Triangle counts still change in steps. The camera viewport and perspective field of view influence the refinement radius. With the engine material and at least 65,536 base vertices, a separate outer mesh stays in place while a smaller patch updates, including when ground contacts are enabled.
+With the engine material, the GPU blends newly split edges from the parent triangle to their sampled position. Normals and terrain attributes move with them. Triangle counts still change in steps. The camera viewport and perspective field of view influence the refinement radius. With the engine material and at least 65,536 base vertices, a separate outer mesh stays in place while a smaller patch updates, including when ground contacts are enabled.
+
+The engine uses the same displaced vertex positions for color, depth and normal prepasses. Other materials receive a mesh with the transition baked into its vertices when refinement runs. Removing `TerrainLod` restores the base mesh if the engine still owns the displayed mesh.
 
 The shader also reveals smaller features as they come into view. Look for layers in exposed rock, cracks in the ice and ripples along the dunes.
 
@@ -166,7 +168,7 @@ Each body refines one patch at a time, so a sudden camera move can briefly leave
 
 When several cameras can see a body, the closest active 3D camera with matching render layers drives refinement. Add `IgnoreTerrainLod` to a secondary camera to keep it from influencing the mesh.
 
-To measure refinement, run `cargo run --release --locked --example planet_benchmark -- --contacts --repeat`. The example repeats a 240-frame camera path at 1440 × 900 after a warm-up. Add `--multi` for three planets, `--clouds` for cloud rendering or `--tiles` for water culling. It reports frame intervals including renderer pacing, changes in the total number of extra vertices and new mesh payload bytes. These are CPU-side mesh sizes before driver padding. Use a GPU profiler for actual transfer times.
+To measure refinement, run `cargo run --release --locked --example planet_benchmark -- --contacts --repeat`. The example repeats a 240-frame camera path on a windowless 1440 × 900 target after a warm-up. Compare runs on the same build and machine. Earlier window-paced results use different timing. Add `--multi` for three planets, `--clouds` or `--fast-clouds` for cloud rendering, or `--tiles` for water culling. Use `--depth-prepass` and `--normal-prepass` to exercise additional terrain passes. It reports frame intervals including renderer pacing, changes in the total number of extra vertices and new mesh payload bytes. These are CPU-side mesh sizes before driver padding. Use a GPU profiler for actual transfer times.
 
 ## Reproduce a view
 
@@ -217,7 +219,7 @@ You can bring the world you designed in the viewer into your own Bevy scene. Sta
 ```toml
 [dependencies]
 bevy = "0.20.1"
-bevy-planet-engine = "0.2.0"
+bevy-planet-engine = "0.3.0"
 ```
 
 If your app already has a 3D camera, call `add_worlds` after you register `DefaultPlugins`. The plugin uses that camera and leaves the controls to you.
@@ -341,6 +343,12 @@ cargo clippy --workspace --locked --all-targets -- -D warnings
 cargo test --workspace --locked
 cargo doc --locked --no-deps -p bevy-planet-engine
 cargo publish --dry-run --locked -p bevy-planet-engine
+```
+
+Run the optional GPU checks on a machine with graphics support. They compare offscreen frames for terrain prepasses, secondary cameras, cursor lighting and cloud shadows.
+
+```sh
+cargo test --locked --release -p bevy-planet-engine --test terrain_prepass --test surface_light -- --ignored --nocapture
 ```
 
 The tests cover terrain generation, weather, water, gravity and the camera controls. To check the rendered result on your GPU, use the [capture commands](#reproduce-a-view).

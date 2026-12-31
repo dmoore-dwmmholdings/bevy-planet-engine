@@ -46,7 +46,7 @@ impl PopulationRecipe {
             p.moisture.to_bits(),
             p.temperature.to_bits(),
             p.water.runoff.to_bits(),
-            p.physics.radius_m.to_bits(),
+            p.physics.radius().to_bits(),
             layers.len() as u32,
         ];
         let fingerprint = fields
@@ -267,7 +267,6 @@ impl Population {
                 .layers
                 .iter()
                 .any(|l| l.key == id.layer && id.index < l.slots)
-            && id.sample(self.recipe.seed).is_some()
     }
 
     /// Record a trusted host event even before cell generation or under a
@@ -397,6 +396,25 @@ mod tests {
             |_, _| {},
         )
     }
+    #[test]
+    fn trusted_removal_and_restore_do_not_require_local_sampling() {
+        let r = recipe(1);
+        let id = (0..24)
+            .map(|index| Slot {
+                body: 13,
+                layer: 3,
+                cell: Cell(0),
+                index,
+            })
+            .find(|id| id.sample(r.seed).is_none())
+            .unwrap();
+        let mut pop = Population::new(r.clone());
+        assert_eq!(pop.apply_removal(r.fingerprint(), id), Ok(true));
+        let mut restored = Population::new(r.clone());
+        restored.load_changes(&pop.save_changes()).unwrap();
+        assert_eq!(restored.apply_removal(r.fingerprint(), id), Ok(false));
+    }
+
     #[test]
     fn remote_changes_and_base_digests_are_independent() {
         let r = recipe(1);
@@ -534,14 +552,26 @@ mod tests {
         let cells = pop.required_cells(d, 0.025);
         pop.install(batch(&r, &cells)).unwrap();
         let found: Vec<_> = pop.nearby(d, 0.025).collect();
-        let reference: Vec<_> = pop
+        // Independently enumerate a generous square at the +++ corner of
+        // each positive face. Do not use the query cover for the oracle.
+        let mut oracle = Population::new(r.clone());
+        let mut region = Vec::new();
+        for face in [0, 2, 4] {
+            for x in N - 5..N {
+                for y in N - 5..N {
+                    region.push(Cell::new(face, x, y));
+                }
+            }
+        }
+        oracle.install(batch(&r, &region)).unwrap();
+        let reference: Vec<_> = oracle
             .generated()
             .filter(|c| d.cross(*c.direction).length().atan2(d.dot(*c.direction)) <= 0.026)
             .collect();
         assert_eq!(found, reference);
         assert!(found.len() > 10);
         let blockers: Vec<_> = pop.blockers(d, 0.025).map(|(c, _)| c).collect();
-        let expected: Vec<_> = pop
+        let expected: Vec<_> = oracle
             .generated()
             .filter(|c| d.cross(*c.direction).length().atan2(d.dot(*c.direction)) <= 0.0254)
             .collect();

@@ -54,6 +54,20 @@ struct Part {
     scale: Vec3,
 }
 
+#[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+struct MarkerUpdates;
+
+fn schedule_markers(app: &mut App) {
+    app.configure_sets(
+        PostUpdate,
+        MarkerUpdates
+            .after(PropPresentation)
+            .before(bevy::ui::UiSystems::Prepare)
+            .before(bevy::camera::visibility::VisibilitySystems::VisibilityPropagate),
+    )
+    .add_systems(PostUpdate, gameplay::fallbacks.in_set(MarkerUpdates));
+}
+
 fn main() {
     let mut app = App::new();
     app.add_plugins((DefaultPlugins, PlanetPlugin));
@@ -62,6 +76,7 @@ fn main() {
         app.sub_app_mut(RenderApp)
             .add_systems(Render, report_batches.in_set(RenderSystems::Cleanup));
     }
+    schedule_markers(&mut app);
     app.add_systems(Startup, setup)
         .init_resource::<ViewStats>()
         .add_systems(Update, (controls, enable_contacts))
@@ -71,15 +86,14 @@ fn main() {
         )
         .add_systems(
             PostUpdate,
-            gameplay::locate
-                .in_set(PropPresentation)
-                .run_if(resource_exists::<gameplay::Demo>),
+            (
+                gameplay::locate.run_if(resource_exists::<gameplay::Demo>),
+                update_hud,
+            )
+                .in_set(MarkerUpdates),
         )
         .add_systems(PostUpdate, display.in_set(PropPresentation))
-        .add_systems(
-            PostUpdate,
-            (update_hud, gameplay::fallbacks, capture).after(PropPresentation),
-        )
+        .add_systems(PostUpdate, capture.after(PropPresentation))
         .run();
 }
 
@@ -448,6 +462,21 @@ struct Capture {
 
 type ViewFilter = (With<Camera3d>, Without<Part>);
 
+fn model_legible(layer: u32, diameter: f32, grow: f32) -> bool {
+    grow > 0.02 && (layer == BRUSH || diameter * grow >= 3.)
+}
+
+#[test]
+fn blockers_keep_symbols_through_zoom_reversals() {
+    for layer in [TREE, BOULDER] {
+        let mut detail = PropDetail::default();
+        for px in [4., 4.6, 5., 12., 5., 4.6, 4.] {
+            let grow = detail.update(px, 0.);
+            assert_eq!(model_legible(layer, px, grow), px == 12.);
+        }
+    }
+}
+
 fn display(
     patch: Res<Patch>,
     mut detail: Local<Vec<PropDetail>>,
@@ -490,7 +519,9 @@ fn display(
             } else {
                 detail[index].update(pixels_across, c.display_rank)
             };
-            if grow <= 0.02 {
+            // Keep the blocker symbol through the subpixel part of either
+            // transition. The seat and fallback paths are mutually exclusive.
+            if !patch.scales && !model_legible(c.id.layer, pixels_across, grow) {
                 return None;
             }
             let original = f.clearance_radius;

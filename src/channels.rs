@@ -56,11 +56,20 @@ pub(crate) fn shared(world: World) -> Arc<Bake> {
     shared_with(world, || Channels::new(world))
 }
 pub(crate) fn shared_with(world: World, build: impl FnOnce() -> Channels) -> Arc<Bake> {
+    let bake = reserve(world);
+    // Never hold the cache lock while constructing drainage.
+    bake.get_or_init(build);
+    bake
+}
+
+// A pending renderer owns its cell before the next planet can evict it.
+// Reserving an unbuilt recipe never runs generation on the calling thread.
+pub(crate) fn reserve(world: World) -> Arc<Bake> {
     static CACHE: Mutex<Cache> = Mutex::new(Cache {
         live: Vec::new(),
         last: None,
     });
-    let bake = {
+    {
         let mut cache = CACHE.lock().unwrap();
         cache.live.retain(|(_, weak)| weak.strong_count() != 0);
         let found = cache
@@ -74,11 +83,7 @@ pub(crate) fn shared_with(world: World, build: impl FnOnce() -> Channels) -> Arc
         });
         cache.last = Some(bake.clone());
         bake
-    };
-    // Different planets can generate concurrently. Never hold the cache lock
-    // for drainage, or recurse through the carved sampler.
-    bake.get_or_init(build);
-    bake
+    }
 }
 
 fn cell(p: Vec3) -> (usize, usize) {
@@ -116,7 +121,7 @@ impl Channels {
         self.segments.get(start..start + len)
     }
 
-    fn new(world: World) -> Self {
+    pub(crate) fn new(world: World) -> Self {
         if world.profile.water.runoff <= 0. {
             return Self {
                 network: RiverNetwork::empty(),
@@ -206,6 +211,65 @@ impl Channels {
                 });
                 travel += point.distance(tail.point) / r.speed_m_s;
                 tail = head;
+            }
+        }
+        // Locate the first ocean crossing before propagating the profile.
+        // Move an offshore knot back onto the sill. Shared junctions must
+        // stay fixed, so use the last inland knot there instead.
+        for (i, reach) in reaches.iter().enumerate() {
+            for k in (0..STEPS).rev() {
+                let id = i * STEPS + k;
+                let s = &segments[id];
+                if ground[id] == 0. {
+                    continue;
+                }
+                let end = if k > 0 {
+                    ground[id - 1]
+                } else {
+                    terrain.sample(s.b.point).x
+                };
+                let mut dry = s.a.point;
+                let mut wet = s.b.point;
+                // Check interior points too, since both ends may be on land
+                // on opposite sides of a small inlet.
+                let mut crossed = end <= 0.;
+                if ground[id].min(end) < 0.004 {
+                    for t in [0.25, 0.5, 0.75] {
+                        let p = s.a.point.lerp(s.b.point, t).normalize();
+                        if terrain.sample(p).x <= 0. {
+                            wet = p;
+                            crossed = true;
+                            break;
+                        }
+                        dry = p;
+                    }
+                }
+                if !crossed {
+                    continue;
+                }
+                for _ in 0..14 {
+                    let mid = (dry + wet).normalize();
+                    if terrain.sample(mid).x > 0. {
+                        dry = mid;
+                    } else {
+                        wet = mid;
+                    }
+                }
+                if (k == 0 && reach.downstream.is_some()) || dry.distance(s.a.point) < 1e-5 {
+                    if k + 1 < STEPS && dry.distance(s.b.point) > 1e-5 {
+                        segments[id].a.point = dry;
+                        ground[id] = 0.;
+                    }
+                    segments[id].a.level = 0.;
+                } else {
+                    segments[id].b.point = dry;
+                    if k > 0 {
+                        segments[id - 1].a.point = dry;
+                        segments[id - 1].a.level = 0.;
+                        ground[id - 1] = 0.;
+                    }
+                }
+                break;
             }
         }
         // Segment groups and their individual samples are stored mouth first.
@@ -365,6 +429,43 @@ impl Channels {
         opening.min(1.)
     }
 
+    // Safety queries include every overlapping current, even when a lake
+    // or another reach supplies the visible waterline.
+    pub(crate) fn hazardous(&self, p: Vec3, crossing: Option<usize>) -> bool {
+        if self.segments.is_empty() {
+            return false;
+        }
+        let (page, sub) = cell(p);
+        let base = self.pages[page];
+        if base == u32::MAX {
+            return false;
+        }
+        let bin = base as usize + sub;
+        self.indices[self.offsets[bin] as usize..self.offsets[bin + 1] as usize]
+            .iter()
+            .any(|&id| {
+                if id & LAKE != 0 {
+                    return false;
+                }
+                let i = id as usize;
+                let s = &self.segments[i];
+                let other = crossing.is_some_and(|channel| {
+                    let main = self.network.reaches().len();
+                    let path = if i < main * STEPS {
+                        i / STEPS
+                    } else {
+                        main + (i - main * STEPS) / crate::branches::BRANCH_STEPS
+                    };
+                    path != channel
+                });
+                if !other && s.grade() < 0.13 {
+                    return false;
+                }
+                let (t, d) = s.nearest(p);
+                d <= s.a.width.lerp(s.b.width, t)
+            })
+    }
+
     // Return the signed bed elevation and water depth. The terrain follows the bed
     // while the ribbon and site radius follow the local waterline.
     pub fn carve(&self, p: Vec3, ground: f32) -> (f32, f32) {
@@ -420,10 +521,20 @@ impl Channels {
             let (t, dist) = s.nearest(p);
             let width = s.a.width.lerp(s.b.width, t);
             let span = s.a.bank_span.lerp(s.b.bank_span, t);
-            if width <= 1e-6 || dist >= width + span || dist - width >= best {
+            // On water prefer the nearest normalized centerline, so a
+            // broad receiving reach cannot swallow a narrow waterfall.
+            if width <= 0. || dist >= width + span {
                 continue;
             }
-            best = dist - width;
+            let score = if dist < width {
+                dist / width - 1.
+            } else {
+                dist - width
+            };
+            if score >= best {
+                continue;
+            }
+            best = score;
             closest = Some(id);
             let level = s.a.level.lerp(s.b.level, t);
             let x = dist / width;

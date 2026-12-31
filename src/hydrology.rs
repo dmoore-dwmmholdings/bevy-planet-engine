@@ -148,12 +148,14 @@ impl SurfaceSampler {
         if !draft_m.is_finite() || !beam_m.is_finite() || draft_m < 0. || beam_m < 0. {
             return false;
         }
+        let map = self.channels.as_ref().and_then(|b| b.get());
         let clear = |p| {
             let w = self.water_at(p);
             w.depth_m > 0.
                 && w.depth_m >= draft_m
                 && w.grade < 0.13
                 && w.width_m.is_none_or(|v| v >= beam_m)
+                && !map.is_some_and(|m| m.hazardous(*p, None))
         };
         if !clear(point) {
             return false;
@@ -175,7 +177,13 @@ impl SurfaceSampler {
     pub fn crossing(&self, point: Dir3) -> Option<Crossing> {
         let (info, s) = self.water_segment(point);
         let s = s?;
-        if info.grade >= 0.13 {
+        let map = self.channels.as_ref()?.get()?;
+        let channel = match info.kind {
+            WaterKind::River(i) => i,
+            WaterKind::Branch(i) => map.network.reaches().len() + i,
+            _ => return None,
+        };
+        if info.grade >= 0.13 || map.hazardous(*point, Some(channel)) {
             return None;
         }
         let t = s.nearest(*point).0;
@@ -202,6 +210,7 @@ impl SurfaceSampler {
             if (w.kind != WaterKind::Dry && w.kind != info.kind)
                 || (i.abs() <= 10 && w.kind == WaterKind::Dry)
                 || w.grade >= 0.13
+                || map.hazardous(*p, Some(channel))
             {
                 return None;
             }
@@ -228,6 +237,41 @@ impl SurfaceSampler {
 mod tests {
     use super::*;
     use crate::{Body, World};
+    #[test]
+    fn coastal_profiles_and_overlapping_rapids() {
+        for runoff in [1., 0.00001] {
+            let mut world = World::default();
+            world.profile.water.runoff = runoff;
+            let sampler = world.sampler(Body::Planet);
+            let map = sampler.channels.as_ref().unwrap().get().unwrap();
+            for (i, s) in map.segments.iter().enumerate() {
+                let p = Dir3::new(s.a.point + s.b.point).unwrap();
+                let w = sampler.water_at(p);
+                assert_ne!(
+                    w.kind,
+                    WaterKind::Dry,
+                    "dry center {i} width {:?} level {:?}",
+                    s.a.width,
+                    s.a.level
+                );
+                if w.kind == WaterKind::Ocean {
+                    assert!(
+                        s.a.level + s.b.level <= 2e-6,
+                        "offshore {i} {:?} {:?}",
+                        s.a.level,
+                        s.b.level
+                    );
+                }
+                if s.grade() >= 0.13 {
+                    assert!(
+                        !sampler.navigable(p, 0.5, 2.) && sampler.crossing(p).is_none(),
+                        "unsafe {i}"
+                    );
+                }
+            }
+        }
+    }
+
     #[test]
     fn features_and_clearances() {
         let world = World::default();

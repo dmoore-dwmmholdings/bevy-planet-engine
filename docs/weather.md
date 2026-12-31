@@ -99,6 +99,10 @@ cargo run --locked -- --planet --altitude 0.009 --yaw -15 --tilt 85 --time 36 --
 cargo run --locked -- --planet --cloud-base 0.39 --mid-clouds 0.6
 ```
 
-All three levels participate in lighting, water reflections and surface shadows. The integrator uses 24–84 view samples with clouds enabled and 14 for clear air. Cloud lighting uses six taps along the light ray. These layers apply to spherical planets in the viewer, sandbox and cinematic tour. The flat and side-view plugins have separate sky shaders.
+All three levels participate in lighting, water reflections and surface shadows. With `PlanetPlugin`, the default `CloudQuality::Full` uses 24–84 view samples and six samples along the sun ray for cloud and ground shadows. Insert `CloudQuality::Fast` for ten view samples, approximate interior lighting from local density and one ground shadow sample per enabled layer. Thin clouds can appear grainier in Fast mode. Setting `SkySettings.clouds` to `false` overrides either quality and uses 14 clear-air samples.
+
+Compare the same camera sweep with `cargo run --example planet_benchmark -- --clouds` and `cargo run --example planet_benchmark -- --fast-clouds`.
+
+These layers apply to spherical planets in the viewer, sandbox and cinematic tour. The flat and side-view plugins have separate sky shaders.
 
 This is a procedural model. It does not solve atmospheric fluid dynamics or accumulate rainfall. Cloud self-shadowing and diffuse fill approximate multiple scattering. Sample limits can produce grain around thin clouds near the horizon. Dense cloud views cost more GPU time. In the viewer, **C** switches to the clear-air path.

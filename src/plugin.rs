@@ -267,6 +267,9 @@ fn build_visuals(
         };
         match body.kind {
             BodyKind::Planet(world) => {
+                // Keep the cache cell alive until Rivers takes ownership,
+                // even if a background job requests a different recipe.
+                let _pending = crate::channels::reserve(world);
                 let mesh = cached
                     .get_mut(id)
                     .ok()
@@ -377,6 +380,51 @@ pub(crate) fn illuminate(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cloud_switch_overrides_quality_on_existing_ground_and_sky() {
+        let mut app = App::new();
+        app.init_resource::<Time>()
+            .init_resource::<SkySettings>()
+            .init_resource::<CloudQuality>()
+            .init_resource::<Assets<Surface>>()
+            .init_resource::<SurfaceLight>()
+            .add_systems(PostUpdate, illuminate);
+        let shared = Materials {
+            detail: default(),
+            volume: default(),
+            empty: default(),
+            sphere: default(),
+            shell: default(),
+        };
+        let handles = [0., 2.].map(|layer| {
+            app.world_mut()
+                .resource_mut::<Assets<Surface>>()
+                .add(surface(&shared, layer))
+        });
+        let parts = handles
+            .iter()
+            .map(|handle| app.world_mut().spawn(MeshMaterial3d(handle.clone())).id())
+            .collect();
+        let planet = CelestialBody::planet(42, 100., 1.);
+        app.world_mut().spawn((planet, Parts(parts, planet)));
+        use CloudQuality::{Fast, Full};
+        for (enabled, quality, expected) in [
+            (true, Full, 1.),
+            (true, Fast, 2.),
+            (false, Fast, 0.),
+            (false, Full, 0.),
+            (true, Full, 1.),
+        ] {
+            app.world_mut().resource_mut::<SkySettings>().clouds = enabled;
+            app.insert_resource(quality);
+            app.update();
+            let materials = app.world().resource::<Assets<Surface>>();
+            for handle in &handles {
+                assert_eq!(materials.get(handle).unwrap().weather.y, expected);
+            }
+        }
+    }
 
     #[test]
     fn live_height_edits_keep_the_terrain_and_resize_the_air_child() {

@@ -80,6 +80,8 @@ The CPU test uses a moon with 1,024 impacts and 2,048 strokes. Across two local 
 
 The history limits bound memory. They do not guarantee a frame time. Overlapping strikes can make a single pixel visit many records, and a large strike coarsens the shared impact grid. Profile concentrated fire separately from distributed impacts.
 
+These frame timings predate the windowless benchmark runner in 0.3.0. Rerun both passes on the same build for comparisons.
+
 The frame comparison holds a seed-42 desert view at 1440 × 900 offscreen with clouds disabled, ground contacts enabled and 122,977 extra terrain vertices. Each pass uses 45 warmup frames and 240 measured intervals. The second pass adds 16 physical craters and 1,024 tread strokes, advancing wear every sixth frame. No measured pass added a terrain mesh. Run 1 used a fixed impact grid. Run 2 used adaptive spacing. The final build also separates cosmetic and physical strike histories.
 
 | Release run | Median ms | p95 ms | Max ms |

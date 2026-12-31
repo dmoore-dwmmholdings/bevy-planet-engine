@@ -110,9 +110,8 @@ impl Choice {
                         }
                     }
                     AirHeight => {
-                        let increment = if height > 20_000. { 5000. } else { 1000. };
                         p.atmosphere_height = AtmosphereHeight::Explicit {
-                            height_m: (height.round() + d * increment).max(0.),
+                            height_m: (height + d * 1000.).max(0.),
                         };
                     }
                     Radius => {
@@ -396,6 +395,17 @@ pub fn update<W: Editable>(
 #[cfg(test)]
 mod atmosphere_tests {
     use super::*;
+
+    #[test]
+    fn height_steps_are_reversible_at_twenty_kilometers() {
+        let mut world = World::default();
+        let mut lod = LodSettings::default();
+        world.profile.atmosphere_height = AtmosphereHeight::Explicit { height_m: 20_000. };
+        for step in [1, -1] {
+            Choice::Adjust(Setting::AirHeight, step).change(&mut world, &mut lod, 0.);
+        }
+        assert_eq!(world.atmosphere().height_m, 20_000.);
+    }
 
     #[test]
     fn editing_height_overrides_auto_and_mode_restores_it() {

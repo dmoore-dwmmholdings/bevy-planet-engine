@@ -15,15 +15,16 @@ pub struct Playback {
     pub editor: bool,
 }
 
-pub fn demo(title: &str) -> App {
-    let mut playback = Playback::default();
+pub fn demo(title: &str, mut option: impl FnMut(&str) -> bool) -> App {
     let mut args = std::env::args().skip(1);
+    let mut playback = Playback::default();
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--editor" => playback.editor = true,
             "--time" => playback.time = args.next().unwrap().parse().unwrap(),
             "--capture" => playback.capture = Some(args.next().expect("PNG path")),
-            _ => panic!("Expected --time SECONDS or --capture PATH.png"),
+            _ if option(&arg) => (),
+            _ => panic!("Unknown demo option {arg}"),
         }
     }
     playback.paused = playback.capture.is_some();
@@ -32,7 +33,8 @@ pub fn demo(title: &str) -> App {
         DefaultPlugins
             .set(bevy::render::RenderPlugin {
                 // Do not capture the panels while the volume shader is still compiling.
-                synchronous_pipeline_compilation: playback.capture.is_some(),
+                synchronous_pipeline_compilation: playback.capture.is_some()
+                    || std::env::var_os("BPE_TOUR_BENCH").is_some(),
                 ..default()
             })
             .set(WindowPlugin {
@@ -69,7 +71,7 @@ fn setup(mut commands: Commands) {
     ));
 }
 
-fn tick(
+pub fn tick(
     mut playback: ResMut<Playback>,
     time: Res<Time>,
     keys: Res<ButtonInput<KeyCode>>,
@@ -85,6 +87,7 @@ fn tick(
     sky.animate = false;
 }
 fn capture(
+    target: Single<&bevy::camera::RenderTarget, With<Camera3d>>,
     mut commands: Commands,
     mut playback: ResMut<Playback>,
     mut frame: Local<u32>,
@@ -104,7 +107,7 @@ fn capture(
     if *frame == 16 {
         *frame = 0;
         let path = playback.capture.take().unwrap();
-        commands.spawn(Screenshot::primary_window()).observe(
+        commands.spawn(Screenshot((*target).clone())).observe(
             move |shot: On<ScreenshotCaptured>,
                   mut exit: MessageWriter<AppExit>,
                   mut playback: ResMut<Playback>| {

@@ -32,10 +32,19 @@ impl SurfaceSampler {
     /// Sample the bed at the centre and eight points on each of two rings.
     /// Returns None for a nonpositive or nonfinite footprint radius.
     pub fn probe(&self, direction: Dir3, radius: f32) -> Option<SurfaceProbe> {
+        self.probe_with(direction, radius, |d| self.site(d))
+    }
+
+    pub(crate) fn probe_with(
+        &self,
+        direction: Dir3,
+        radius: f32,
+        sample: impl Fn(Dir3) -> SurfaceSite,
+    ) -> Option<SurfaceProbe> {
         if !radius.is_finite() || radius <= 0. {
             return None;
         }
-        let site = self.site(direction);
+        let site = sample(direction);
         let up = *direction;
         let (x, y) = up.any_orthonormal_pair();
         let center = up * (1. + site.elevation);
@@ -45,7 +54,7 @@ impl SurfaceSampler {
             let angle = (i % 8) as f32 * std::f32::consts::FRAC_PI_4;
             let r = if i < 8 { radius * 0.5 } else { radius };
             let d = Dir3::new(center + (x * angle.cos() + y * angle.sin()) * r).ok()?;
-            let s = self.site(d);
+            let s = sample(d);
             max_depth = max_depth.max(s.depth);
             let delta = *d * (1. + s.elevation) - center;
             *p = Vec3::new(delta.dot(x), delta.dot(y), delta.dot(up));
@@ -167,7 +176,7 @@ struct Vertex {
     fine: Vec3,
     parent: f32,
     ring: f32,
-    shore: bool,
+    bed: [f32; 2],
 }
 
 impl Vertex {
@@ -180,15 +189,19 @@ impl Vertex {
     }
 
     // Mirror surface.wesl::vertex, including its per-vertex altitude.
-    fn drawn(self, eye: Vec3) -> Vec3 {
+    fn drawn(self, eye: Vec3) -> (Vec3, f32) {
         if self.parent <= 0. {
-            return self.fine;
+            return (self.fine, self.bed[0]);
         }
         let delta = self.fine.normalize() - eye.normalize();
         let h = (eye.length() - self.fine.length()).max(0.001) * 0.52;
         let d = (delta.length_squared() + h * h).sqrt() / self.ring.abs();
         let t = ((d - 0.52) / (0.80 - 0.52)).clamp(0., 1.);
-        self.fine.lerp(self.coarse(), t * t * (3. - 2. * t))
+        let blend = t * t * (3. - 2. * t);
+        (
+            self.fine.lerp(self.coarse(), blend),
+            self.bed[0].lerp(self.bed[1], blend),
+        )
     }
 }
 
@@ -201,8 +214,15 @@ struct Node {
 
 /// Immutable spatial index of the currently displayed terrain. Obtained from
 /// [`crate::TerrainLod::ground`]. Bounds include both ends of each vertex morph.
+#[derive(Clone)]
 pub struct GroundIndex {
     shell: Option<(Arc<GroundIndex>, CapBounds)>,
+    pub(crate) craters: Option<Arc<crate::deformation::Craters>>,
+    mesh: Arc<GroundMesh>,
+}
+
+struct GroundMesh {
+    body: Body,
     vertices: Vec<Vertex>,
     triangles: Vec<[u32; 3]>,
     nodes: Vec<Node>,
@@ -233,27 +253,23 @@ impl GroundIndex {
             .iter()
             .enumerate()
             .map(|(i, p)| {
-                let (parent, ring, low) = morph.map_or((0., 0., uv[i][0]), |(c, w)| {
-                    let low = if c[i][0] > 0. {
-                        uv[i][0].min(w[i][0])
-                    } else {
-                        uv[i][0]
-                    };
-                    (c[i][0], c[i][1], low)
+                let (parent, ring, coarse) = morph.map_or((0., 0., uv[i][0]), |(c, w)| {
+                    let coarse = if c[i][0] > 0. { w[i][0] } else { uv[i][0] };
+                    (c[i][0], c[i][1], coarse)
                 });
                 Vertex {
                     fine: Vec3::from(*p),
                     parent,
                     ring,
-                    shore: body == Body::Planet && low < 0.002,
+                    bed: [uv[i][0], coarse],
                 }
             })
             .collect();
         let Some(Indices::U32(ids)) = mesh.indices() else {
             panic!("missing terrain indices")
         };
-        let mut index = Self {
-            shell: None,
+        let mut index = GroundMesh {
+            body,
             vertices,
             triangles: ids.as_chunks::<3>().0.to_vec(),
             nodes: Vec::new(),
@@ -281,7 +297,11 @@ impl GroundIndex {
             *tri = t;
         }
         index.partition(0..index.triangles.len());
-        index
+        Self {
+            mesh: Arc::new(index),
+            shell: None,
+            craters: None,
+        }
     }
 
     // The static index already covers the whole globe. Exclude exactly
@@ -298,20 +318,22 @@ impl GroundIndex {
             .unwrap()
             .as_float3()
             .unwrap();
-        assert_eq!(pos.len(), self.vertices.len());
-        for (v, p) in self.vertices.iter().zip(pos) {
+        assert_eq!(pos.len(), self.mesh.vertices.len());
+        for (v, p) in self.mesh.vertices.iter().zip(pos) {
             assert_eq!(v.fine.to_array(), *p);
         }
         let Some(Indices::U32(ids)) = mesh.indices() else {
             panic!()
         };
         let mut original = ids.as_chunks::<3>().0.to_vec();
-        let mut indexed = self.triangles.clone();
+        let mut indexed = self.mesh.triangles.clone();
         original.sort_unstable();
         indexed.sort_unstable();
         assert_eq!(original, indexed);
     }
+}
 
+impl GroundMesh {
     fn partition(&mut self, range: std::ops::Range<usize>) -> (usize, Vec3, Vec3) {
         let id = self.nodes.len();
         self.nodes.push(Node {
@@ -343,7 +365,9 @@ impl GroundIndex {
         self.nodes[id].extent = (hi - lo) * 0.5;
         (id, lo, hi)
     }
+}
 
+impl GroundIndex {
     /// Validate an upright model against the current view. Pass the camera position
     /// in the terrain mesh's local frame (one unit per radius). Re-evaluate every
     /// frame after [`crate::TerrainRefinement`], even without a mesh swap.
@@ -513,6 +537,7 @@ impl GroundIndex {
         for (part, cut) in
             std::iter::once((self, None)).chain(self.shell.as_ref().map(|(s, b)| (&**s, Some(b))))
         {
+            let part = &part.mesh;
             let mut stack = [0usize; usize::BITS as usize];
             let mut len = 1;
             while len > 0 {
@@ -520,7 +545,14 @@ impl GroundIndex {
                 let node = &part.nodes[stack[len]];
                 let c = frame * (node.center - origin);
                 let e = node.extent;
-                let r = radius + 1e-6;
+                // A radial offset barely changes the projected footprint near
+                // radial up. Bound its projection to avoid pruning tilted seats.
+                let mut r = radius + 1e-6;
+                if let Some(field) = &self.craters {
+                    let transverse = (frame * node.center).truncate().length() + e.length();
+                    let min_len = (node.center.length() - e.length()).max(1e-6);
+                    r += field.bound * (transverse / min_len).min(1.);
+                }
                 if node.center.dot(up) + up.abs().dot(e) <= 0.
                     || c.x.abs() > r + x.abs().dot(e)
                     || c.y.abs() > r + y.abs().dot(e)
@@ -539,14 +571,29 @@ impl GroundIndex {
                     if cut.is_some_and(|b| b.contains(vertices.map(|v| v.fine))) {
                         continue;
                     }
-                    let drawn = vertices.map(|v| v.drawn(eye));
+                    let mut shore = part.body == Body::Planet
+                        && vertices.iter().any(|v| v.bed[0].min(v.bed[1]) < 0.002);
+                    let drawn = vertices.map(|v| {
+                        let (pos, bed) = v.drawn(eye);
+                        let Some(field) = &self.craters else {
+                            return pos;
+                        };
+                        let dir = pos.normalize();
+                        let offset = field.offset(dir);
+                        if offset == 0. {
+                            return pos;
+                        }
+                        if part.body == Body::Planet {
+                            shore |= bed + offset < 0.002;
+                            pos + dir * ((bed + offset).max(0.) - bed.max(0.))
+                        } else {
+                            pos + dir * offset
+                        }
+                    });
                     if drawn.iter().all(|v| v.dot(up) <= 0.) {
                         continue;
                     }
-                    check(
-                        drawn.map(|v| frame * (v - origin)),
-                        vertices.iter().any(|v| v.shore),
-                    )?;
+                    check(drawn.map(|v| frame * (v - origin)), shore)?;
                 }
             }
         }

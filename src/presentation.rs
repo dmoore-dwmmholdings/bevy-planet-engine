@@ -127,32 +127,50 @@ pub(crate) fn register(app: &mut App) {
 
 fn sync(
     terrain: Query<(&ChildOf, &MeshMaterial3d<Surface>), With<TerrainLod>>,
-    mut palettes: Query<(Option<&PropPalette>, Option<&mut CanopyMask>)>,
+    mut palettes: Query<(
+        Option<&PropPalette>,
+        Option<&mut CanopyMask>,
+        Option<&mut crate::Deformation>,
+    )>,
     mut materials: ResMut<Assets<Surface>>,
     mut buffers: ResMut<Assets<ShaderBuffer>>,
 ) {
     for (parent, handle) in &terrain {
-        let Ok((palette, mask)) = palettes.get_mut(parent.parent()) else {
+        let Ok((palette, mut mask, marks)) = palettes.get_mut(parent.parent()) else {
             continue;
         };
-        if palette.is_none() && mask.is_none() {
+        if palette.is_none() && mask.is_none() && marks.is_none() {
             continue;
         }
         let Some(mut ground) = materials.get_mut(&handle.0) else {
             continue;
         };
-        if let Some(mut mask) = mask
-            && mask.active
-        {
-            // Stationary views often stamp exactly the same patch each frame.
-            if mask.weights != mask.uploaded {
+        let active = mask.as_deref_mut().filter(|m| m.active);
+        let weights = active.as_ref().map_or(&[][..], |m| m.weights.as_slice());
+        let changed = active.as_ref().is_some_and(|m| m.weights != m.uploaded);
+        if let Some((buffer, start)) = marks.and_then(|mut layer| {
+            layer
+                .bypass_change_detection()
+                .upload(&mut buffers, weights, changed)
+        }) {
+            ground.rivers = buffer;
+            ground.climate.set_deformation(start);
+            if let Some(mask) = active {
+                ground.climate.set_canopy(mask.axes);
+                // A standalone mask upload will be needed when damage is removed.
+                if changed {
+                    mask.uploaded.clone_from(&mask.weights);
+                    mask.buffer = None;
+                }
+            }
+        } else if let Some(mask) = active {
+            if changed || mask.buffer.is_none() {
                 let data = ShaderBuffer::from(mask.weights.clone());
                 if let Some(h) = &mask.buffer {
                     buffers.insert(h.id(), data).unwrap();
                 } else {
                     mask.buffer = Some(buffers.add(data));
                 }
-                let mask = &mut *mask;
                 mask.uploaded.clone_from(&mask.weights);
             }
             ground.rivers = mask.buffer.clone().unwrap();

@@ -1,8 +1,12 @@
 //! Fixed-seed, 1440x900 frame intervals during a round trip from orbit.
 //! cargo run --example planet_benchmark -- [--multi] [--clouds] [--contacts] [--tiles] [--repeat]
+//! --deformation replaces the sweep with matched desert runs without and with damage.
 //! Includes renderer pacing. Use the same machine, build and display for comparisons.
 use bevy::{camera::RenderTarget, prelude::*, render::render_resource::TextureFormat};
-use bevy_planet_engine::{CelestialBody, PlanetPlugin, Rivers, SkySettings, TerrainLod, World};
+use bevy_planet_engine::{
+    Body, BodyKind, CelestialBody, Deformation, Impact, PlanetPlugin, Preset, Rivers, SkySettings,
+    TerrainLod, World,
+};
 use std::time::Instant;
 
 fn main() -> AppExit {
@@ -39,6 +43,7 @@ fn enable_contacts(mut bodies: Query<&mut TerrainLod, Added<TerrainLod>>) {
     }
 }
 fn setup(mut commands: Commands, mut images: ResMut<Assets<Image>>) {
+    let compare = std::env::args().any(|a| a == "--deformation");
     let count = if std::env::args().any(|a| a == "--multi") {
         3
     } else {
@@ -46,12 +51,28 @@ fn setup(mut commands: Commands, mut images: ResMut<Assets<Image>>) {
     };
     for i in 0..count {
         let seed = 42 + i;
-        let bake = World { seed, ..default() }.bake_planet(190);
-        commands.spawn((
-            CelestialBody::planet(seed, 1., 1.).with_resolution(190),
+        let world = if compare {
+            let mut w = Preset::Desert.world(seed);
+            w.profile.water.runoff = 0.;
+            w.sea_level = -0.014;
+            w
+        } else {
+            World { seed, ..default() }
+        };
+        let bake = world.bake_planet(190);
+        let mut body = commands.spawn((
+            CelestialBody::new(BodyKind::Planet(world), 1., 1.).with_resolution(190),
             bake,
             Transform::from_xyz([0., 2.5, -2.5][i as usize], 0., 0.),
         ));
+        if compare && i == 0 {
+            body.insert(Deformation::default());
+            let height = world.sampler(Body::Planet).radius(Dir3::Z);
+            commands.insert_resource(CloseView(
+                Transform::from_xyz(0., -0.004, height + 0.006)
+                    .looking_at(Vec3::Z * height, Vec3::Z),
+            ));
+        }
     }
     let target = images.add(Image::new_target_texture(
         1440,
@@ -114,7 +135,35 @@ struct Run {
     swaps: usize,
     previous: usize,
 }
+#[derive(Resource)]
+struct CloseView(Transform);
+
+fn damage(layer: &mut Deformation) {
+    let dir = |x, y| Dir3::new(Vec3::new(x, y, 1.)).unwrap();
+    for i in 0..16 {
+        let center = dir(
+            (i % 4) as f32 * 0.002 - 0.003,
+            (i / 4) as f32 * 0.002 - 0.003,
+        );
+        assert!(layer.impact(Impact {
+            center,
+            radius: 0.00072,
+            depth: 0.00019
+        }));
+    }
+    for lane in 0..8 {
+        let y = (lane / 2) as f32 * 0.002 - 0.003 + (lane % 2) as f32 * 0.00036;
+        for i in 0..128 {
+            let x = (i as f32 - 64.) * 0.00008;
+            assert!(layer.track(dir(x, y), dir(x + 0.00008, y), 0.00011, x));
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 fn sweep(
+    close: Option<Res<CloseView>>,
+    mut layers: Query<&mut Deformation>,
     mut camera: Single<&mut Transform, With<Camera3d>>,
     rivers: Query<&Rivers>,
     lod: Query<&TerrainLod>,
@@ -125,6 +174,22 @@ fn sweep(
 ) {
     if rivers.is_empty() || rivers.iter().any(Rivers::pending) {
         return;
+    }
+    if let Some(view) = &close {
+        **camera = view.0;
+        if lod.iter().any(TerrainLod::pending) && run.warm < 45 {
+            return;
+        }
+        if run.pass > 0 && run.warm == 0 {
+            for mut layer in &mut layers {
+                damage(&mut layer);
+            }
+        }
+        if run.pass > 0 && run.ms.len().is_multiple_of(6) && run.warm >= 45 {
+            for mut layer in &mut layers {
+                layer.weather(0.1, |_| 0.2);
+            }
+        }
     }
     if run.warm < 45 {
         *uploads = Uploads::default();
@@ -174,7 +239,7 @@ fn sweep(
             run.ms[237],
             run.ms[239]
         );
-        if run.pass == 0 && std::env::args().any(|s| s == "--repeat") {
+        if run.pass == 0 && (close.is_some() || std::env::args().any(|s| s == "--repeat")) {
             *run = Run {
                 pass: 1,
                 ..default()
@@ -182,6 +247,9 @@ fn sweep(
             return;
         }
         exit.write(AppExit::Success);
+        return;
+    }
+    if close.is_some() {
         return;
     }
     let t = frame as f32 / 240.;

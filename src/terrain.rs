@@ -255,6 +255,10 @@ impl SurfaceSampler {
         result
     }
 
+    pub(crate) fn has_sea_level(&self) -> bool {
+        self.moon.is_none()
+    }
+
     fn bed(&self, p: Vec3, h: f32) -> (f32, f32) {
         if let Some(bake) = &self.channels {
             bake.get().unwrap().carve(p, h)
@@ -398,17 +402,22 @@ impl World {
 impl SurfaceSampler {
     /// Build ocean-clipped terrain with exposed riverbeds. The river plugin draws the water.
     pub fn mesh(&self, subdivisions: u16) -> Mesh {
-        self.build_mesh(subdivisions, false)
+        self.build_mesh(subdivisions, false, None)
     }
 
     /// Generate terrain for collision, including the riverbed and ocean floor.
     /// Resolution is fixed. For channels smaller than the triangle spacing,
     /// query [`Self::site`] directly at the desired position.
     pub fn bed_mesh(&self, subdivisions: u16) -> Mesh {
-        self.build_mesh(subdivisions, true)
+        self.build_mesh(subdivisions, true, None)
     }
 
-    fn build_mesh(&self, subdivisions: u16, bed: bool) -> Mesh {
+    pub(crate) fn build_mesh(
+        &self,
+        subdivisions: u16,
+        bed: bool,
+        craters: Option<&crate::deformation::Craters>,
+    ) -> Mesh {
         let grid = IcoSphere::new(subdivisions as usize, |_| ());
         let points = grid.raw_points();
 
@@ -425,7 +434,7 @@ impl SurfaceSampler {
                         let p = Vec3::from(dir);
                         let data = if bed {
                             let mut data = sampler.raw(p);
-                            data.x = sampler.bed(p, data.x).0;
+                            data.x = sampler.bed(p, data.x).0 + craters.map_or(0., |c| c.offset(p));
                             data
                         } else {
                             sampler.sample(p)

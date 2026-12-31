@@ -19,7 +19,7 @@ struct Climate {
 }
 @group(constants::MATERIAL_BIND_GROUP) @binding(6) var<uniform> env: Climate;
 
-@group(constants::MATERIAL_BIND_GROUP) @binding(11) var<storage,read> canopy_weights: array<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(11) var<storage,read> marks: array<f32>;
 
 fn painted_crowns(p:vec3f)->f32 {
     let x=env.canopy_axes[0];
@@ -28,7 +28,107 @@ fn painted_crowns(p:vec3f)->f32 {
     let uv=vec2f(dot(x.xyz,p),dot(y.xyz,p))+0.5;
     if any(uv<vec2f(0.0)) || any(uv>=vec2f(1.0)) {return 1.0;}
     let pixel=vec2u(uv*x.w);
-    return 1.0-canopy_weights[pixel.y*u32(x.w)+pixel.x];
+    return 1.0-marks[pixel.y*u32(x.w)+pixel.x];
+}
+
+// Binding 11 may also have a canopy prefix. See deformation::table.
+fn mark_xyz(i:u32)->vec3f {
+    return vec3f(marks[i],marks[i+1u],marks[i+2u]);
+}
+fn mark_range(p:vec3f, layer:u32, scale:f32)->vec2u {
+    let base=u32(marks[u32(env.style.w)-1u+layer]);
+    if base==0u || any(p<mark_xyz(base+1u)) || any(p>mark_xyz(base+4u)) {return vec2u(0u);}
+    let k=vec3u(floor(p*scale)+32768.);
+    let h=(k.x*73856093u)^(k.y*19349663u)^(k.z*83492791u);
+    let i=base+7u+(h&u32(marks[base]));
+    return vec2u(u32(marks[i]),u32(marks[i+1u]));
+}
+
+// Radial offset applied after the LOD morph. Match Impact::offset.
+fn excavation(p:vec3f)->f32 {
+    let span=mark_range(p,0u,marks[u32(env.style.w)+2u]);
+    var displacement=0.;
+    for(var j=span.x;j<span.y;j++){
+        let i=u32(marks[j]);
+        let r=distance(p,mark_xyz(i))/marks[i+3u];
+        let bowl=max(0.,1.-r*r);
+        displacement+=marks[i+4u]*(0.19*(1.-smoothstep(1.,1.6,r))-1.19*bowl*bowl);
+    }
+    return clamp(displacement,-0.008,0.008);
+}
+
+struct Imprint {
+    slope:vec3f,
+    tint:f32,
+}
+fn imprint(p:vec3f, pixel:f32)->Imprint {
+    var result:Imprint;
+    result.tint=1.;
+    if env.style.w==0. || env.prop.w>0. {return result;}
+    let hits=mark_range(p,0u,marks[u32(env.style.w)+2u]);
+    for(var j=hits.x;j<hits.y;j++){
+        let i=u32(marks[j]);
+        let radius=marks[i+3u];
+        // At this footprint the visibility weight below is exactly zero.
+        if pixel>=radius {continue;}
+        let delta=(p-mark_xyz(i))/radius;
+        let r=length(delta);
+        if r>=1.6 {continue;}
+        let outward=delta/max(r,0.0001);
+        let grit=0.54*noise(delta*55.)+0.46*noise(delta*137.)-0.5;
+        let clod=noise(delta*9.)-0.5;
+        let ray=0.66*noise(outward*28.)+0.34*noise(outward*77.);
+        let d=r+0.14*clod+0.12*grit+0.08*(ray-0.5);
+        let visible=1.-smoothstep(0.25,1.,pixel/radius);
+        let depth=marks[i+4u]/radius;
+        let t=saturate((r-1.)/0.6);
+        let grade=4.76*r*max(0.,1.-r*r)-1.9*t*(1.-t);
+        let slope=grade*select(depth,0.32,depth==0.)+clod*0.24+grit*0.48;
+        result.slope+=outward*slope*visible*(1.-smoothstep(1.1,1.6,r));
+        let rim=1.-smoothstep(0.,0.17,abs(d-1.));
+        let ash=1.-smoothstep(0.43,1.07,d);
+        let spray=1.-smoothstep(0.92,1.14+0.42*ray,d);
+        let streak=(ray-0.5)*smoothstep(0.65,1.12,d);
+        let tone=1.-0.56*ash+0.56*rim+spray*(0.58*grit+0.27*clod+1.65*streak-0.20);
+        result.tint=min(2.,result.tint*mix(1.,clamp(tone,0.11,1.7),visible));
+    }
+    // A swept capsule per belt. Use the strongest contribution at joints
+    // to avoid dark seams and carry the tread phase across the join.
+    let tracks=mark_range(p,1u,marks[u32(env.style.w)+1u]);
+    var best=0.;
+    var rut=vec3f(0.);
+    var shade=1.;
+    for(var j=tracks.x;j<tracks.y;j++){
+        let i=u32(marks[j]);
+        let width=marks[i+3u];
+        if pixel>=width {continue;}
+        let a=mark_xyz(i);
+        let line=mark_xyz(i+4u)-a;
+        let len=length(line);
+        let along=line/len;
+        let v=p-a;
+        let s=clamp(dot(v,along),0.,len);
+        let rel=(v-along*s)/width;
+        let lateral=length(rel);
+        if lateral>0.8 {continue;}
+        let grain=noise(p*94900.)-0.5;
+        let d=lateral+0.065*grain;
+        let fade=marks[i+8u]*(1.-smoothstep(0.32,1.,pixel/width));
+        let weight=fade*(1.-smoothstep(0.48,0.77,d));
+        if weight*(1.-0.5*lateral)<=best {continue;}
+        best=weight*(1.-0.5*lateral);
+        let phase=((marks[i+7u]+s)/width-0.38*lateral)*11.42397;
+        let tread=(1.-smoothstep(0.08,0.31,pixel/width))*(1.-smoothstep(0.38,0.5,d));
+        let print=smoothstep(-0.2,0.5,cos(phase))*tread;
+        let edge=1.-smoothstep(0.,0.11,abs(d-0.51));
+        let groove=1.-smoothstep(0.37,0.52,d);
+        let wall=0.63*edge-0.34*smoothstep(0.51,0.62,d);
+        rut=weight*(rel/max(lateral,0.001)*wall+along*0.46*tread*sin(phase));
+        shade=mix(1.,1.+0.30*edge-0.50*groove-0.25*print+0.18*grain,weight);
+    }
+    result.tint=max(0.075,result.tint)*shade;
+    result.slope+=rut;
+    return result;
 }
 
 struct Sea {
@@ -80,6 +180,7 @@ fn swell(p:vec3f, footprint:f32, sight:vec3f)->Swell {
     return result;
 }
 
+@if(!AIR_PASS)
 @vertex
 fn vertex(input:Vertex)->VertexOutput {
     var out:VertexOutput;
@@ -132,6 +233,16 @@ fn vertex(input:Vertex)->VertexOutput {
                 let fine=length(pos);
                 let base=select(length(v.normal),max(fine,length(v.normal)),still);
                 pos=dir*(mix(fine,base,coarse)+bias+select(0.0,0.000012,still)-sink);
+            }
+            if !ribbon && env.style.w>0. && sun_layer.w<1.5 {
+                let dir=normalize(pos);
+                let shift=excavation(dir);
+                if sun_layer.w<0.5 {
+                    pos+=dir*(max(0.,out.uv.x+shift)-max(0.,out.uv.x));
+                } else {
+                    pos+=dir*shift;
+                }
+                out.uv.x+=shift;
             }
             if !ribbon && sun_layer.w<0.5 && out.uv.x<0.002 && env.style.x!=3.0 {
                 let p=normalize(pos);
@@ -234,21 +345,40 @@ fn field(uvw:vec3f) -> vec4f {
 // Match WeatherFrame::sample. Twist the cloud coordinates around the
 // strongest nearby pressure system, with opposite spin in each hemisphere.
 fn storm_field(p:vec3f) -> vec4f {
-    var strength=0.0;
-    var warped=p;
-    for(var k=0;k<4;k++) {
-        let system=forecast.systems[k];
-        let axis=system.xyz;
-        let d=distance(axis,p);
-        let ring=(1.0-smoothstep(0.065,0.39,d))*smoothstep(0.013,0.054,d);
-        if system.w*ring>strength {
-            strength=system.w*ring;
-            let theta=sign(axis.y)*strength*(1.0-smoothstep(0.015,0.39,d))*2.7;
-            let center=dot(axis,p)*axis;
-            warped=center+(p-center)*cos(theta)+cross(axis,p)*sin(theta);
+    // Reject all four systems with one cap test. Unit vectors with
+    // chord < .39 have dot > .92395. Leave room for roundoff.
+    let a=forecast.systems[0];
+    let b=forecast.systems[1];
+    let c=forecast.systems[2];
+    let d=forecast.systems[3];
+    let caps=vec4f(dot(a.xyz,p),dot(b.xyz,p),dot(c.xyz,p),dot(d.xyz,p));
+    let inside=caps>=vec4f(0.9239);
+    if !any(inside) {return vec4f(p,0.);}
+    // Usually just one cap covers the sample. Evaluate its true chord
+    // length even at the eye, where 1 - dot would lose precision.
+    var peak=vec4f(0.);
+    var strength=0.;
+    if dot(vec4f(1.),select(vec4f(0.),vec4f(1.),inside))==1. {
+        let system=select(select(d,c,inside.z),select(b,a,inside.x),any(inside.xy));
+        let r=distance(system.xyz,p);
+        peak=vec4f(system.xyz,r);
+        strength=system.w*((1.-smoothstep(0.065,0.39,r))*smoothstep(0.013,0.054,r));
+    } else {
+        for(var k=0;k<4;k++) {
+            let system=forecast.systems[k];
+            let r=distance(system.xyz,p);
+            let weight=system.w*((1.-smoothstep(0.065,0.39,r))*smoothstep(0.013,0.054,r));
+            if weight>strength {
+                peak=vec4f(system.xyz,r);
+                strength=weight;
+            }
         }
     }
-    return vec4f(warped,strength);
+    if strength<=0. {return vec4f(p,0.);}
+    let axis=peak.xyz;
+    let theta=sign(axis.y)*strength*(1.0-smoothstep(0.015,0.39,peak.w))*2.7;
+    let center=dot(axis,p)*axis;
+    return vec4f(center+(p-center)*cos(theta)+cross(axis,p)*sin(theta),strength);
 }
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(12) var relief:texture_2d<f32>;
@@ -275,13 +405,14 @@ fn cirrus(p:vec3f,h:f32,seed:vec3f)->f32 {
     let jet=forecast.state.y*2.08;
     let wind=advect(p,jet+0.13*sin(5.*p.y+0.43*jet));
     let front=field(wind*1.27+seed.zxy+forecast.state.x*0.002);
+    let mid=0.0605+0.004*(front.r-0.5);
+    let coverage=smoothstep(0.46,0.76,front.g+0.19*(forecast.state.w-1.));
+    if abs(h-mid)>=0.004 || coverage==0. {return 0.;}
     let u=wind*vec3f(1.6,13.2,1.6)+seed+front.rgb*0.67;
     let streak=field(u+vec3f(0.,h*37.,0.));
     let veil=field(u*2.21+0.21*streak.gbr);
     let filament=0.48*streak.r+0.34*veil.g+0.18*streak.a;
     let line=smoothstep(0.33,0.68,filament);
-    let coverage=smoothstep(0.46,0.76,front.g+0.19*(forecast.state.w-1.));
-    let mid=0.0605+0.004*(front.r-0.5);
     return 42.*coverage*line*(1.-smoothstep(0.0005,0.004,abs(h-mid)));
 }
 
@@ -289,17 +420,24 @@ fn cirrus(p:vec3f,h:f32,seed:vec3f)->f32 {
 fn altocumulus(p:vec3f,h:f32,seed:vec3f)->f32 {
     let wind=advect(p,forecast.state.y*1.44+0.066*cos(p.y*12.));
     let mass=field(wind*1.23+seed.yzx+forecast.state.x*0.0017);
+    let height=(h-0.043-0.002*mass.g)/0.008;
+    if height<=0. || height>=1. {return 0.;}
     let q=wind*8.1+mass.rgb*0.59+seed.zxy;
     let cells=field(q+vec3f(0.,-h*4.1,0.));
     let small=field(q*2.55+cells.rgb*0.12);
     let body=0.5*mass.r+0.12*cells.r+0.20*cells.a+0.18*small.b;
-    let height=(h-0.043-0.002*mass.g)/0.008;
     let envelope=smoothstep(0.,0.23,height)*(1.-smoothstep(0.28,1.,height));
     return 151.*envelope*smoothstep(0.50,0.63,body+0.19*(forecast.state.w-1.)+0.044*env.climate.y);
 }
 
 fn low_cloud(p:vec3f,h:f32,storm:f32,rain:f32,fine:bool,close:f32)->vec2f {
     let climate=forecast.state;
+    // A secondary light ray only reads extinction. Rain shafts below
+    // the lowest possible base never cast shadows in this model.
+    let floor_h=forecast.layers.w*forecast.air.w-0.0015*rain;
+    if (!fine && h<floor_h) || h>min(forecast.tops.y*forecast.air.w,forecast.tops.x*forecast.air.w+0.017*rain) {
+        return vec2f(0.);
+    }
     let drift=climate.y;
     let jet=drift+0.065*sin(8.0*p.y+drift*1.7)+0.012*sin(22.0*p.y-drift*2.5)+h*0.38;
     let wind=advect(p,jet);
@@ -312,6 +450,7 @@ fn low_cloud(p:vec3f,h:f32,storm:f32,rain:f32,fine:bool,close:f32)->vec2f {
     // form rounded cumulus. Only the storm cores rise through the gap.
     let convection=smoothstep(0.36,0.66,macro_cloud.r+env.climate.x*0.18+storm*0.53);
     let base=forecast.layers.w*forecast.air.w+0.003*macro_cloud.g-0.0015*rain;
+    if h<base && (!fine || rain==0.) {return vec2f(0.);}
     let billow=field(curl*6.1+seed+0.021*drift);
     let top=min(forecast.tops.y*forecast.air.w,min(forecast.tops.x*forecast.air.w,base+0.006+0.009*lift*convection+0.006*(billow.b-0.32))+0.017*rain);
     if h>top {return vec2f(0.0);}
@@ -348,9 +487,11 @@ fn cloud_density(q:vec3f,fine:bool,close:f32)->vec2f {
     let altitude=r-1.;
     // Sample procedural billows in the original noise coordinates, regardless of shell size.
     let h=altitude*forecast.air.w;
-    if altitude<0. || altitude>forecast.decks.w {return vec2f(0.);}
+    // Cirrus tops out at .0605 + .002 front offset + .004 half width.
+    if altitude<0. || altitude>forecast.decks.w || h>0.06651 {return vec2f(0.);}
     let p=q/r;
     let layers=forecast.layers;
+    if !fine && h<layers.w*forecast.air.w-0.0015 {return vec2f(0.);}
     let seed=fract(weather.z*vec3f(0.713,0.527,0.239));
     var water=vec2f(0.);
     if altitude>forecast.decks.z {
@@ -359,7 +500,7 @@ fn cloud_density(q:vec3f,fine:bool,close:f32)->vec2f {
         if altitude>forecast.decks.x && altitude<forecast.decks.y && layers.y>0. {
             water.x=layers.y*altocumulus(p,h,seed);
         }
-        if layers.x>0. {
+        if layers.x>0. && altitude<=forecast.tops.y {
             let system=storm_field(p);
             let rain=smoothstep(0.30,0.89,system.w);
             if rain>0. || (altitude>=layers.w && altitude<forecast.tops.x) {
@@ -383,7 +524,8 @@ fn cloud_light(q:vec3f, surface:bool) -> f32 {
     // itself for interior lighting. Avoid wasting ground taps in clear air.
     let gap=max(0.,1.+forecast.layers.w-0.002*forecast.air.z-length(q));
     let start=min(path,gap/max(0.1,b+0.5*path));
-    let taps=select(6,2,weather.y>1.5);
+    if start>=path {return 1.;}
+    let taps=select(6,2,weather.y==2.0);
     for(var j=0;j<taps;j++){
         let u=f32(j)/f32(taps);
         let v=(f32(j)+1.)/f32(taps);
@@ -446,14 +588,15 @@ fn moon(p: vec3f, n: vec3f, eye: vec3f, albedo: f32, range: f32, screen:vec2f, f
     if env.prop.w>0.0 {return env.prop.rgb*moon_light(p,n,eye,screen,footprint);}
     let zoom=1.0-smoothstep(0.02,0.32,range);
     let fine = detail(p*1.7,n)+0.44*detail(p*6.7,n)+env.climate.w*close_detail(p,n,range);
-    let normal = normalize(n+fine.xyz*(0.19+0.28*zoom));
+    let mark=imprint(p,footprint);
+    let normal = normalize(n-mark.slope+fine.xyz*(0.19+0.28*zoom));
     var tone = clamp(albedo+fine.w*(0.115+0.16*zoom),0.09,1.0);
     if range<0.32 {
         let dust = granules(p*3300.0+fine.w*0.24);
         tone *= mix(1.0,0.81+0.28*dust,zoom);
     }
     let regolith = mix(vec3f(0.095,0.098,0.109),vec3f(0.84,0.78,0.72),tone*tone);
-    return regolith*moon_light(p,normal,eye,screen,footprint);
+    return mark.tint*regolith*moon_light(p,normal,eye,screen,footprint);
 }
 
 // The surface and the transparent sky shell integrate the same medium
@@ -478,13 +621,16 @@ fn sun_transmission(q: vec3f) -> vec3f {
     if lit<=0.0 { return vec3f(0.0); }
     let path = max(0.0,sqrt(max(0.0,b*b+forecast.air.y*forecast.air.y-r2))-b);
     // Quadratic spacing resolves the dense air near the ground.
-    var od = vec2f(0.0);
-    for(var i=0; i<5; i++) {
-        let a = f32(i)*0.2;
-        let t = path*(a*a+0.2*a+0.02);
-        let r = sqrt(max(0.0,r2+t*(2.0*b+t)));
-        od += air_density(r)*(0.4*a+0.04);
-    }
+    // The same five midpoints, independent so the GPU can overlap
+    // square roots and exponentials across the optical-depth samples.
+    let t=path*vec4f(0.02,0.10,0.26,0.50);
+    let r=sqrt(max(vec4f(0.),r2+t*(2.*b+t)));
+    let h=max(vec4f(0.),r-1.)*forecast.air.w;
+    let w=select(vec4f(0.),vec4f(0.04,0.12,0.20,0.28),r<=vec4f(forecast.air.y));
+    let a=vec2f(dot(w,exp(-h*(6./0.07))),dot(w,exp(-h*295.)));
+    let last=path*0.82;
+    let od=a*vec2f(1.,forecast.state.z)*env.sky.w*forecast.air.w
+        +0.36*air_density(sqrt(max(0.,r2+last*(2.*b+last))));
     return lit*exp(-path*(od.x*beta_r()+od.y*5.0));
 }
 
@@ -508,13 +654,14 @@ fn atmosphere(end: vec3f, eye: vec3f, distance_to_eye: f32, jitter: f32) -> Tran
     let mu=clamp(dot(-eye,sun_layer.xyz),-1.0,1.0);
     let rayleigh=0.75*(1.0+mu*mu);
     let mie=phase_hg(mu,0.76);
-    let fast=weather.y>1.5;
+    let fast=weather.y==2.0;
     let cloud_steps=select(clamp(20.0+230.0*span*forecast.air.w,24.0,84.0),10.0,fast);
     let steps=select(14.0,cloud_steps,cloudy);
     // Concentrate steps around an observer under the clouds. Finer
     // samples here keep the nearest billows from breaking into screen noise.
     let bias=0.86*(1.0-smoothstep(0.03,0.075,(length(end+eye*distance_to_eye)-1.)*forecast.air.w));
     let step_len=span/steps;
+    let scattering=beta_r();
     let phase=0.54+0.21*phase_hg(mu,0.67)+0.25*phase_hg(mu,-0.28);
     for(var i=0; i<i32(ceil(steps)); i++) {
         let u=f32(i)/steps;
@@ -526,7 +673,7 @@ fn atmosphere(end: vec3f, eye: vec3f, distance_to_eye: f32, jitter: f32) -> Tran
         let q=start-eye*(along+width*select(0.5,shift,cloudy));
         let r=length(q);
         let air=air_density(r);
-        let molecular=air.x*beta_r();
+        let molecular=air.x*scattering;
         let aerosol=air.y*5.0;
         var extinction=molecular+aerosol;
         let sunlight=sun_transmission(q);
@@ -537,7 +684,7 @@ fn atmosphere(end: vec3f, eye: vec3f, distance_to_eye: f32, jitter: f32) -> Tran
             if water.x+water.y>0.0 {
                 // Approximate interior darkening from local extinction in fast mode.
                 var light=1.0/(1.0+0.002*forecast.air.z*water.x);
-                if !fast {light=cloud_light(q,false);}
+                if !fast && any(sunlight>vec3f(0.)) {light=cloud_light(q,false);}
                 let day=smoothstep(-0.19,0.43,dot(q,sun_layer.xyz));
                 let bounce=(vec3f(0.22)+0.15*env.sky.rgb)*(0.02+day)*(0.38+0.62*smoothstep(1.021,1.048,r));
                 let direct=sunlight*(phase*light*1.42)*(1.0-0.5*close*(1.0-light));
@@ -787,7 +934,8 @@ fn planet(p: vec3f, n: vec3f, eye: vec3f, data: vec2f, range: f32, angular_pixel
     let polar = 1.0-smoothstep(-0.05,0.08,heat);
     let cold = heat-elevation*42.0+0.46*slope;
     let snow = 1.0-smoothstep(-0.08,0.19,cold);
-    let normal=normalize(mix(p-waves.slope,n+(0.29+0.27*zoom)*fine.xyz,land));
+    let mark=imprint(p,range*angular_pixel);
+    let normal=normalize(mix(p-waves.slope,n-mark.slope+(0.29+0.27*zoom)*fine.xyz,land));
     let nl = dot(p,sun);
     let day = smoothstep(-0.09,0.08,nl);
     let torch=cursor_light(screen,range*angular_pixel,day);
@@ -842,7 +990,7 @@ fn planet(p: vec3f, n: vec3f, eye: vec3f, data: vec2f, range: f32, angular_pixel
             color=mix(ocean_color(p,eye,waves,max(0.0,depth),pixel,range)+lit_sea,color,land);
         }
     }
-    color=mix(color,env.colors[7].rgb*lighting,polar);
+    color=mix(color,env.colors[7].rgb*lighting,polar)*mix(1.,mark.tint,land);
     color=surface_tint(color,q,nl,day);
     // Molten channels and bioluminescent forest margins remain visible at night.
     if env.style.x==3.0 {
@@ -913,6 +1061,7 @@ fn corona(offset: vec3f, eye: vec3f) -> vec4f {
     return vec4f(stellar_tint()*2.0,clamp(intensity,0.0,1.0)*(1.0-smoothstep(1.34,1.54,r)));
 }
 
+@if(!AIR_PASS)
 @fragment
 fn fragment(in: VertexOutput) -> @location(0) vec4f {
     let pos = in.world_position.xyz;
@@ -935,7 +1084,11 @@ fn fragment(in: VertexOutput) -> @location(0) vec4f {
     }
     let range = length(view.world_position-pos)/center_radius.w;
     if layer>0.5 {return vec4f(moon(p,n,eye,in.uv.y,range,in.position.xy,range*angular_pixel),1.0);}
-    let air=atmosphere(offset,eye,range,jitter);
+    // Mode 3 writes zero alpha as a coverage tag on opaque ground.
+    // The cinematic resolves its air from the displaced surface depth.
+    let resolve=weather.y==3.;
+    var air=Transport(vec3f(0.),vec3f(1.));
+    if !resolve {air=atmosphere(offset,eye,range,jitter);}
     @if(VERTEX_UVS_B && !VERTEX_COLORS) {
         if layer<0.5 && env.prop.w==0.0 {
             // Break up the seaward edge of the opaque plume, revealing
@@ -946,10 +1099,40 @@ fn fragment(in: VertexOutput) -> @location(0) vec4f {
                 if jitter<fade {discard;}
             }
             let water=river(p,eye,range*angular_pixel,n,in.uv,in.uv_b,in.position.xy);
-            return vec4f(air.radiance+air.transmission*water,1.0);
+            return vec4f(air.radiance+air.transmission*water,select(1.,0.,resolve));
         }
     }
     let data=select(in.uv,vec2f(length(offset)-1.0,0.0),env.prop.w>0.0);
     let land=planet(p,n,eye,data,range,angular_pixel,in.position.xy);
-    return vec4f(air.radiance+air.transmission*land,1.0);
+    return vec4f(air.radiance+air.transmission*land,select(1.,0.,resolve));
+}
+
+@if(AIR_PASS) {
+@group(0) @binding(1) var scene_color: texture_2d<f32>;
+@group(0) @binding(2) var scene_depth: texture_depth_multisampled_2d;
+
+@fragment
+fn resolve_air(@builtin(position) position:vec4f, @location(0) uv:vec2f)->@location(0) vec4f {
+    let pixel=vec2i(position.xy);
+    let scene=textureLoad(scene_color,pixel,0);
+    if scene.a>=1. {return scene;}
+    let d=vec4f(textureLoad(scene_depth,pixel,0),textureLoad(scene_depth,pixel,1),
+                textureLoad(scene_depth,pixel,2),textureLoad(scene_depth,pixel,3));
+    // Only average depths on the foreground surface. Partial coverage
+    // at the limb also includes clear sky or very distant objects.
+    let near=max(max(d.x,d.y),max(d.z,d.w));
+    let mask=select(vec4f(0.),vec4f(1.),d>=vec4f(0.9*near));
+    let z=dot(d,mask)/dot(mask,vec4f(1.));
+    if z<=0. {return scene;}
+    // Infinite reverse-Z perspective. Reconstruct in camera-relative
+    // coordinates before rotating into the current planet's local frame.
+    let ndc=uv*vec2f(2.,-2.)+vec2f(-1.,1.);
+    let ray=vec3f(ndc/vec2f(view.clip_from_view[0].x,view.clip_from_view[1].y),-1.);
+    let delta=(view.world_from_view*vec4f(ray,0.)).xyz*(view.clip_from_view[3].z/z);
+    let offset=local_dir(view.world_position-center_radius.xyz+delta)/center_radius.w;
+    let eye=local_dir(normalize(-delta));
+    let jitter=fract(52.982*fract(dot(position.xy,vec2f(0.06711056,0.00583715))));
+    let air=atmosphere(offset,eye,length(delta)/center_radius.w,jitter);
+    return vec4f(mix(air.radiance+air.transmission*scene.rgb,scene.rgb,scene.a),1.);
+}
 }

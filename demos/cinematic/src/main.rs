@@ -1,6 +1,10 @@
-//! A two-minute, seekable tour. All stage distances are in planet radii.
+//! A 130-second, seekable tour. All stage distances are in planet radii.
+mod air;
+mod benchmark;
 #[path = "../../common.rs"]
 mod common;
+mod crossing;
+mod playback;
 use bevy::prelude::*;
 use bevy_planet_engine::{BodyKind, CelestialBody, Preset, World as Planet};
 use common::Playback;
@@ -11,16 +15,30 @@ const SUN: Vec3 = Vec3::new(-90., 15., 42.);
 const SOLAR_RADIUS: f32 = 4.6;
 const ALIEN: Vec3 = Vec3::new(51., -9., -34.);
 const SPIN: f32 = 0.012;
-const SHOTS: u32 = 12;
+const SHOTS: u32 = 13;
 const SECONDS: f32 = 10.;
 
 #[derive(Component)]
 struct Spin(f32);
 
 fn main() -> AppExit {
-    common::demo("Bevy Planet Engine  /  Cinematic")
-        .add_systems(Startup, stage)
-        .add_systems(Update, direct)
+    let mut quality = None;
+    let mut app = common::demo("Bevy Planet Engine  /  Cinematic", |arg| {
+        match arg {
+            "--native" => quality = Some(true),
+            "--preview" => quality = Some(false),
+            _ => return false,
+        }
+        true
+    });
+    let native = quality.unwrap_or(app.world().resource::<Playback>().capture.is_some());
+    playback::install(&mut app, native);
+    if native {
+        air::install(&mut app);
+    }
+    benchmark::install(&mut app);
+    app.add_systems(Startup, (stage, crossing::stage))
+        .add_systems(Update, (direct, crossing::animate).chain())
         .run()
 }
 
@@ -174,6 +192,7 @@ fn shot(index: u32, phase: f32) -> Transform {
             let eye = -ray * 2.38 + side * (0.99 + 0.37 * t);
             Transform::from_translation(eye).looking_to(ray - side * 0.18, Vec3::Y)
         }
+        12 => crossing::camera(phase),
         // Frame all three discs using perspective alone.
         _ => {
             let eye = Vec3::new(6.4 + 1.65 * t, 0.47 - 0.72 * t, -0.36 + 0.68 * t);
@@ -204,7 +223,8 @@ fn direct(
     for (spin, body, mut pose, mut visible) in &mut bodies {
         pose.rotation = Quat::from_rotation_y(spin.0 * play.time);
         let alien = matches!(body.kind,BodyKind::Planet(w) if w.profile.palette==Preset::Fungal);
-        let hide = !matches!(body.kind, BodyKind::Sun(_)) && alien != matches!(index, 8 | 9);
+        let hide = !matches!(body.kind, BodyKind::Sun(_))
+            && (index == 12 || alien != matches!(index, 8 | 9));
         visible.set_if_neq(if hide {
             Visibility::Hidden
         } else {
@@ -223,7 +243,7 @@ mod tests {
         let planet = world.sampler(Body::Planet);
         let moon = world.sampler(Body::Moon);
         let alien = Preset::Fungal.world(42).sampler(Body::Planet);
-        for i in 0..SHOTS {
+        for i in 0..SHOTS - 1 {
             for frame in 0..=120 {
                 let t = frame as f32 / 120.;
                 let now = (i as f32 + t) * SECONDS;
@@ -248,7 +268,7 @@ mod tests {
     fn wide_frame_keeps_three_distinct_discs() {
         let half_height = 21f32.to_radians().tan();
         for frame in 0..=100 {
-            let camera = shot(SHOTS - 1, frame as f32 / 100.);
+            let camera = shot(11, frame as f32 / 100.);
             let mut discs = Vec::new();
             for (center, radius) in [
                 (Vec3::ZERO, Planet::default().atmosphere().outer_radius),

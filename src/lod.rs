@@ -154,7 +154,7 @@ impl Plugin for TerrainLodPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<LodSettings>().add_systems(
             PostUpdate,
-            (refine, sync_caps)
+            (refine, sync_craters, sync_caps)
                 .chain()
                 .in_set(TerrainRefinement)
                 .after(TransformSystems::Propagate)
@@ -162,6 +162,38 @@ impl Plugin for TerrainLodPlugin {
         );
     }
 }
+// Bind after publication, including a job started before the impact.
+// GroundIndex clones share all triangle and hierarchy storage.
+fn sync_craters(
+    mut terrain: Query<(&mut TerrainLod, &ChildOf), With<MeshMaterial3d<Surface>>>,
+    layers: Query<&crate::Deformation>,
+) {
+    for (mut lod, parent) in &mut terrain {
+        if !lod.contacts {
+            continue;
+        }
+        let field = layers
+            .get(parent.parent())
+            .ok()
+            .map(|l| &l.craters)
+            .filter(|c| c.bound > 0.);
+        let Some(ground) = lod.ground() else {
+            continue;
+        };
+        match (&ground.craters, field) {
+            (None, None) => continue,
+            (Some(a), Some(b)) if Arc::ptr_eq(a, b) => continue,
+            _ => {}
+        }
+        let ground = if lod.shown.is_some() {
+            lod.refined_ground.as_mut().unwrap()
+        } else {
+            Arc::make_mut(lod.base_ground.as_mut().unwrap())
+        };
+        ground.craters = field.cloned();
+    }
+}
+
 #[derive(Component)]
 struct DetailCap;
 type CapParent = (

@@ -28,6 +28,10 @@ pub struct Climate {
 }
 
 impl Climate {
+    pub(crate) fn set_deformation(&mut self, start: f32) {
+        self.style.w = start;
+    }
+
     pub(crate) fn set_canopy(&mut self, axes: [Vec4; 2]) {
         self.canopy_axes = axes;
     }
@@ -90,7 +94,9 @@ pub struct Surface {
     /// Body-local light direction and shader layer selector.
     #[uniform(1)]
     pub sun_layer: Vec4,
-    /// Animation seconds, cloud mode (0 off, 1 full, 2 fast) or star activity, seed offset and kelvin.
+    /// Animation seconds, cloud mode or star activity, seed offset and kelvin.
+    /// Cloud modes are 0 off, 1 full, 2 fast, 3 full with a separate air pass.
+    /// Mode 3 is reserved for the cinematic's four-sample HDR pipeline.
     #[uniform(2)]
     pub weather: Vec4,
     /// Tiled rock slope and tone texture.
@@ -113,7 +119,7 @@ pub struct Surface {
     /// Wave and tide uniforms for the current tick.
     #[uniform(10)]
     pub ocean: crate::Ocean,
-    /// Legacy binding reused for optional local canopy coverage. River flow lives in the mesh.
+    /// Optional canopy coverage and indexed terrain marks. River flow lives in the mesh.
     #[storage(11, read_only)]
     pub rivers: Handle<bevy::render::storage::ShaderBuffer>,
     /// Peak elevations for cloud clearance, shared by ground and sky.

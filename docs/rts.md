@@ -14,7 +14,7 @@ Click either world to send the courier there. Click again in midair to change it
 
 ## Reveal terrain under the cursor
 
-**Unreleased migration from 0.1.1.** The lighting code in `surface.wesl` has changed. When upgrading, remove the flashlight shader patch and its terrain `MeshTag` system together. Register this system with `.add_systems(Update, follow_cursor)` after adding `PlanetPlugin`.
+**Upgrading from 0.1.1 to 0.2.0.** The lighting code in `surface.wesl` has changed. When upgrading, remove the flashlight shader patch and its terrain `MeshTag` system together. Register this system with `.add_systems(Update, follow_cursor)` after adding `PlanetPlugin`.
 
 ```rust
 use bevy::{prelude::*, window::PrimaryWindow};
@@ -46,6 +46,10 @@ Each frame, the courier looks up the destination with `sampler.site(direction)`.
 The example calls `site.local_position(body.radius, clearance)` to leave a little space above the surface. For a building fixed to the ground, use that position as the translation of a child of the body. The courier flies independently, so it needs the destination in world coordinates. The example uses the body's own transform because both worlds are roots. For a nested body, use `GlobalTransform::transform_point` after `TransformSystems::Propagate`.
 
 The flight is a simple arc that shows where the order leads. Your movement system decides which routes are safe and where a craft can land.
+
+## React to weapons and vehicles
+
+Attach `Deformation` to a planet or moon. Use `layer.site(&terrain, direction)` in place of `terrain.site(direction)` for units crossing damaged ground. Read the [RTS handoff](deformation.md) for terrain contacts, localized collision updates, tread wear, save state and performance measurements.
 
 ## Travel along the ground
 

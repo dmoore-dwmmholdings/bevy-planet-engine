@@ -103,6 +103,8 @@ mod hydrology;
 pub use hydrology::{Crossing, WaterInfo, WaterKind};
 mod lakes;
 pub use lakes::Lake;
+pub mod deformation;
+pub use deformation::{Deformation, Impact};
 mod contact;
 pub use contact::{
     ContactError, ContactPatch, GroundIndex, GroundSeat, OrientedFootprint, SurfaceProbe,
@@ -152,11 +154,12 @@ pub use site::{MapHit, SurfaceSite};
 pub mod prelude {
     pub use crate::{
         AtmosphereHeight, Body, BodyKind, CanopyMask, CelestialBody, CloudAltitudes, CloudQuality,
-        ContactError, ContactPatch, Gravity, GravityMember, GravityPlugin, GroundIndex, GroundSeat,
-        IgnoreTerrainLod, LodSettings, MapHit, OrientedFootprint, PlanetPhysics, PlanetPlugin,
-        Preset, Profile, PropDetail, PropPalette, PropPresentation, ResolvedAtmosphere,
-        SkySettings, Starfield, SurfaceLight, SurfaceProbe, SurfaceSampler, SurfaceSite, Terrain,
-        TerrainLod, TerrainRefinement, UprightFootprint, Velocity, World as PlanetWorld,
+        ContactError, ContactPatch, Deformation, Gravity, GravityMember, GravityPlugin,
+        GroundIndex, GroundSeat, IgnoreTerrainLod, Impact, LodSettings, MapHit, OrientedFootprint,
+        PlanetPhysics, PlanetPlugin, Preset, Profile, PropDetail, PropPalette, PropPresentation,
+        ResolvedAtmosphere, SkySettings, Starfield, SurfaceLight, SurfaceProbe, SurfaceSampler,
+        SurfaceSite, Terrain, TerrainLod, TerrainRefinement, UprightFootprint, Velocity,
+        World as PlanetWorld,
     };
 }
 

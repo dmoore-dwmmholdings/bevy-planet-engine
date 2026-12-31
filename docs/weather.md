@@ -29,6 +29,8 @@ Explicit mode bypasses compression. Zero, negative and nonfinite heights give an
 
 To migrate an existing recipe, move radius and gravity from `profile.water` to `profile.physics`, wrapping fixed gravity in `Some(...)`. Divide the old radius-relative cloud base by 0.07 to get its new fraction. For the original shell geometry, explicitly set the height to 7% of the physical radius.
 
+When constructing a `Profile` directly, set both `physics` and `atmosphere_height` or use `..Default::default()`. Use `world.weather(seconds)` to populate the new `WeatherFrame` fields `air`, `decks` and `tops`. For spherical terrain caches use `same_surface` to include river carving. Custom shaders should read river flow from the mesh. Material binding 11 now carries canopy coverage and terrain marks.
+
 Sebastian Lague’s [Atmosphere](https://gridvids.com/sebastian-lague/coding-adventure-atmosphere) and [Clouds](https://gridvids.com/sebastian-lague/coding-adventure-clouds) episodes provided the starting references for the rendering techniques below.
 
 ## Light paths

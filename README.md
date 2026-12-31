@@ -11,6 +11,10 @@ Generate planets, moons and stars in Bevy. Start with a seed and a few settings,
 
 [API reference](https://docs.rs/bevy-planet-engine) · [Viewer guide](https://github.com/dmoore-dwmmholdings/bevy-planet-engine/blob/main/GUIDE.md) · [Cinematic tour](https://github.com/dmoore-dwmmholdings/bevy-planet-engine/blob/main/docs/cinematic.md) · [Examples](https://github.com/dmoore-dwmmholdings/bevy-planet-engine/tree/main/examples)
 
+## Upgrading from 0.1.x
+
+Version 0.2 moves `radius_m` and `gravity_m_s2` from `profile.water` to `profile.physics`. Use `Some(9.81)` to retain the old fixed gravity, or `None` to derive gravity from radius. Convert stored cloud base values by dividing by 0.07. See the [weather guide](https://github.com/dmoore-dwmmholdings/bevy-planet-engine/blob/main/docs/weather.md#atmosphere-height) for shell height and the [cursor lighting example](https://github.com/dmoore-dwmmholdings/bevy-planet-engine/blob/main/docs/rts.md#reveal-terrain-under-the-cursor) for replacing shader patches.
+
 ## Your first planet
 
 For a Bevy 0.20.1 project, run `cargo add bevy-planet-engine`. If you're starting from scratch, add both dependencies to `Cargo.toml`.
@@ -18,7 +22,7 @@ For a Bevy 0.20.1 project, run `cargo add bevy-planet-engine`. If you're startin
 ```toml
 [dependencies]
 bevy = "0.20.1"
-bevy-planet-engine = "0.1.2"
+bevy-planet-engine = "0.2.0"
 ```
 
 Let's start with a chain of islands. The Lagoon preset gives you warm shallows and a turquoise sky. The seed determines where the islands form, so you can come back to the same coastline as you experiment.
@@ -60,7 +64,7 @@ world.profile.clouds = 0.25;
 
 The sky turns peach and the clouds thin out, but the coastline stays put. Now try raising `world.sea_level` a little. As the water rises, low stretches of land disappear and a peninsula can become an island. You can watch this happen in the [viewer](https://github.com/dmoore-dwmmholdings/bevy-planet-engine/blob/main/GUIDE.md#design-a-planet).
 
-Every preset derives atmosphere height from surface gravity. Set `world.profile.atmosphere_height = AtmosphereHeight::Explicit { height_m: 15_000. }` for a fixed ceiling or use zero for an airless planet. See [atmosphere height and cloud layers](docs/weather.md#atmosphere-height).
+Every preset derives atmosphere height from surface gravity. Set `world.profile.atmosphere_height = AtmosphereHeight::Explicit { height_m: 15_000. }` for a fixed ceiling or use zero for an airless planet. See [atmosphere height and cloud layers](https://github.com/dmoore-dwmmholdings/bevy-planet-engine/blob/main/docs/weather.md#atmosphere-height).
 
 For a bigger change, swap `Lagoon` for one of the other presets.
 
@@ -82,7 +86,7 @@ let site = terrain.site(Dir3::Z);
 let depth_m = site.depth * world.profile.physics.radius_m;
 ```
 
-The direction points out from the planet's center and turns with the planet. A depth of zero means the ground is at or above mean sea level. For the water height at a particular moment, see [waves and tides](https://github.com/dmoore-dwmmholdings/bevy-planet-engine/blob/main/docs/water.md). You can also [sample the weather](https://github.com/dmoore-dwmmholdings/bevy-planet-engine/blob/main/docs/weather.md#runtime-weather) at the same spot.
+The direction points out from the planet's center and turns with the planet. Depth measures the water column above the bed, including lakes and rivers. Dry ground and moons return zero. For the water height at a particular moment, see [waves and tides](https://github.com/dmoore-dwmmholdings/bevy-planet-engine/blob/main/docs/water.md). You can also [sample the weather](https://github.com/dmoore-dwmmholdings/bevy-planet-engine/blob/main/docs/weather.md#runtime-weather) at the same spot.
 
 ## Explore the examples
 
@@ -93,12 +97,13 @@ From a [source checkout](https://github.com/dmoore-dwmmholdings/bevy-planet-engi
 | [A planet and a star in a small Bevy app](https://github.com/dmoore-dwmmholdings/bevy-planet-engine/blob/main/examples/minimal.rs) | `cargo run --locked --example minimal` |
 | Terrain-aware trees, brush and rocks | `cargo run --locked --release --example scattering -- --interactive` |
 | Headless blocker queries and multiplayer replay checks | `cargo run --locked --release --example scatter_audit` |
-| [A two-minute flight from the coast to Earthrise](https://github.com/dmoore-dwmmholdings/bevy-planet-engine/blob/main/docs/cinematic.md) | `cargo run --locked -p cinematic` |
+| [Cinematic tour from the coast to Earthrise and a desert crossing](https://github.com/dmoore-dwmmholdings/bevy-planet-engine/blob/main/docs/cinematic.md) | `cargo run --locked --release -p cinematic` |
+| [Vehicle tracks and impact craters](https://github.com/dmoore-dwmmholdings/bevy-planet-engine/blob/main/docs/deformation.md) | `cargo run --locked --release -p cinematic -- --time 120` |
 | [Placing worlds in orbit](https://github.com/dmoore-dwmmholdings/bevy-planet-engine/blob/main/GUIDE.md#orbit-workshop) | `cargo run --locked -p sandbox -- --editor` |
 | [A rolling landscape on a flat grid](https://github.com/dmoore-dwmmholdings/bevy-planet-engine/blob/main/docs/flat.md) | `cargo run --locked --example flat` |
 | [A side-scrolling world with an animated sky](https://github.com/dmoore-dwmmholdings/bevy-planet-engine/blob/main/docs/landscape.md) | `cargo run --locked --example landscape` |
 
-The [full guide](https://github.com/dmoore-dwmmholdings/bevy-planet-engine/blob/main/GUIDE.md) covers camera controls, terrain detail, physics and capturing a view. The examples have been tested on Windows with Rust 1.99.1 and Bevy 0.20.1.
+The [full guide](https://github.com/dmoore-dwmmholdings/bevy-planet-engine/blob/main/GUIDE.md) covers camera controls, terrain detail, physics and capturing a view.
 
 ## Credits and license
 

@@ -23,7 +23,7 @@ const MAX_ORBIT: f32 = 10.0;
 const TEMPERATURES: [f32; 4] = [5772.0, 7800.0, 11000.0, 3100.0];
 
 fn main() -> AppExit {
-    common::demo("Bevy Planet Engine  /  Orbit workshop")
+    common::demo("Bevy Planet Engine  /  Orbit workshop", |_| false)
         .add_plugins(GravityPlugin)
         .init_resource::<Workshop>()
         .init_resource::<Actions>()

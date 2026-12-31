@@ -90,7 +90,7 @@ pub struct Deformation {
 
 impl Deformation {
     /// Record an impact. Returns false without modifying state for invalid sizes
-    /// or an excavation with a full physical log. Radius must be in [0.000001, 0.012], depth in [0, radius/2].
+    /// or an excavation with a full physical log. Radius must be in `[0.000001, 0.012]`, depth in `[0, radius/2]`.
     pub fn impact(&mut self, hit: Impact) -> bool {
         if !(1e-6..=0.012).contains(&hit.radius)
             || !(0. ..=0.5 * hit.radius).contains(&hit.depth)
@@ -128,7 +128,7 @@ impl Deformation {
 
     /// Sweep a single tire or belt between contact points. Supply cumulative travel
     /// at the start for continuous tread spacing. Reject teleports over 0.002 radii.
-    /// Width is the full tread width, in [0.000002, 0.001].
+    /// Width is the full tread width, in `[0.000002, 0.001]`.
     pub fn track(&mut self, from: Dir3, to: Dir3, width: f32, distance: f32) -> bool {
         if !(2e-6..=0.001).contains(&width)
             || !distance.is_finite()
@@ -155,7 +155,7 @@ impl Deformation {
         self.tracks.len()
     }
 
-    /// Advance wear by simulation seconds. Return local exposure in [0,1] from
+    /// Advance wear by simulation seconds. Return local exposure in `[0, 1]` from
     /// rain, blown dust or another effect. Dry prints last 120 s, saturated ones 8 s.
     /// Run at a coarse fixed cadence. Persistent impacts are unaffected.
     pub fn weather(&mut self, seconds: f32, exposure: impl Fn(Dir3) -> f32) {

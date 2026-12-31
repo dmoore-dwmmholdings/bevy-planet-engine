@@ -193,7 +193,7 @@ pub struct Placement {
     pub radius: f32,
     /// Unit collision disc in radians, zero for decoration. Must fit inside spacing.
     pub collision_radius: f32,
-    /// Probability of keeping a spacing survivor, in [0,1].
+    /// Probability of keeping a spacing survivor, in `[0, 1]`.
     pub density: f32,
 }
 

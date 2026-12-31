@@ -44,7 +44,7 @@ pub struct PropDetail {
 }
 
 impl PropDetail {
-    /// Returns a uniform display scale in [0,1]. Use the same factor for part
+    /// Returns a uniform display scale in `[0, 1]`. Use the same factor for part
     /// offsets, mesh scales and contact dimensions. Keep simulation size fixed.
     pub fn update(&mut self, diameter_px: f32, display_rank: f32) -> f32 {
         let cutoff = 4. + 3. * display_rank.clamp(0., 1.);

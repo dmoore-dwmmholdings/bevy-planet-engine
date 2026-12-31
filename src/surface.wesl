@@ -11,8 +11,25 @@ struct Climate {
     climate: vec4f,
     style: vec4f,
     colors: array<vec4f,8>,
+    cursor: vec2f,
+    light_radii: vec2f,
+    brightness: f32,
+    prop: vec4f,
+    canopy_axes: array<vec4f,2>,
 }
 @group(constants::MATERIAL_BIND_GROUP) @binding(6) var<uniform> env: Climate;
+
+@group(constants::MATERIAL_BIND_GROUP) @binding(11) var<storage,read> canopy_weights: array<f32>;
+
+fn painted_crowns(p:vec3f)->f32 {
+    let x=env.canopy_axes[0];
+    let y=env.canopy_axes[1];
+    if x.w<=0.0 || dot(cross(x.xyz,y.xyz),p)<=0.0 {return 1.0;}
+    let uv=vec2f(dot(x.xyz,p),dot(y.xyz,p))+0.5;
+    if any(uv<vec2f(0.0)) || any(uv>=vec2f(1.0)) {return 1.0;}
+    let pixel=vec2u(uv*x.w);
+    return 1.0-canopy_weights[pixel.y*u32(x.w)+pixel.x];
+}
 
 struct Sea {
     axes: array<vec4f,64>,
@@ -69,20 +86,66 @@ fn vertex(input:Vertex)->VertexOutput {
     let v=decompress_vertex(input,input.instance_index);
     let model=mesh_functions::get_world_from_local(input.instance_index);
     var pos=v.position;
+    var normal=v.normal;
     @if(VERTEX_UVS_A) {
         out.uv=v.uv;
-        if sun_layer.w<0.5 && v.uv.x<0.002 && env.style.x!=3.0 {
-            let p=normalize(pos);
-            let base=mesh_functions::mesh_position_local_to_world(model,vec4f(pos,1.0));
-            let dist=distance(view.world_position,base.xyz)/center_radius.w;
-            let waves=swell(p,dist*sea.scale.x*0.006,vec3f(0.0));
-            let level=(tide_m(p)+waves.height)/sea.scale.x;
-            pos+=p*(max(v.uv.x,level)-max(0.0,v.uv.x));
+        if env.prop.w==0.0 {
+            @if(VERTEX_COLORS && VERTEX_UVS_B) {
+                if v.color.x>0.0 {
+                    let eye=local_dir(view.world_position-center_radius.xyz)/center_radius.w;
+                    let dir=normalize(pos);
+                    let delta=dir-normalize(eye);
+                    let altitude=max(0.001,length(eye)-length(pos))*0.52;
+                    let d=sqrt(dot(delta,delta)+altitude*altitude);
+                    let collapse=smoothstep(0.52,0.80,d/abs(v.color.y));
+                    pos=mix(pos,dir*v.color.x,collapse);
+                    out.uv=mix(v.uv,v.uv_b,collapse);
+                    let xy=v.color.zw;
+                    let nz=sign(v.color.y)*sqrt(max(0.0,1.0-dot(xy,xy)));
+                    normal=mix(normal,vec3f(xy,nz),collapse);
+                }
+            }
+            // UV1 without morph data identifies the dedicated river mesh.
+            var ribbon=false;
+            @if(VERTEX_UVS_B && !VERTEX_COLORS) {
+                out.uv_b=v.uv_b;
+                ribbon=true;
+                let eye=local_dir(view.world_position-center_radius.xyz)/center_radius.w;
+                let dir=normalize(pos);
+                let dist=distance(eye,pos);
+                let delta=dir-normalize(eye);
+                let altitude=max(0.001,length(eye)-length(pos))*0.52;
+                let d=sqrt(dot(delta,delta)+altitude*altitude);
+                let coarse=smoothstep(0.52,0.80,d/max(env.style.z,0.000001));
+                // At the edge of a refinement ring a terrain triangle can
+                // span both banks of a narrow tributary. Allow for the
+                // unresolved bank slope, fading to zero on the projected mesh.
+                out.uv.y=abs(v.uv.y);
+                let unresolved=max(0.0,d*0.019-out.uv.y);
+                let bridge=min(0.000045,unresolved*0.42)*(1.0-coarse);
+                let bias=0.000001+min(0.00004,dist*0.00045)+select(0.0,bridge,v.uv.y>0.0 && v.uv_b.y>0.0 && v.uv_b.x>0.0);
+                // Keep the pool above its submerged river. Sink the plume
+                // gradually into ocean waves, retaining coverage on coarse land.
+                let still=v.uv_b.y==0.0;
+                let plume=max(0.0,-v.uv_b.x);
+                let sink=plume*plume*0.000012;
+                let fine=length(pos);
+                let base=select(length(v.normal),max(fine,length(v.normal)),still);
+                pos=dir*(mix(fine,base,coarse)+bias+select(0.0,0.000012,still)-sink);
+            }
+            if !ribbon && sun_layer.w<0.5 && out.uv.x<0.002 && env.style.x!=3.0 {
+                let p=normalize(pos);
+                let base=mesh_functions::mesh_position_local_to_world(model,vec4f(pos,1.0));
+                let dist=distance(view.world_position,base.xyz)/center_radius.w;
+                let waves=swell(p,dist*sea.scale.x*0.006,vec3f(0.0));
+                let level=(tide_m(p)+waves.height)/sea.scale.x;
+                pos+=p*(max(out.uv.x,level)-max(0.0,out.uv.x));
+            }
         }
     }
     out.world_position=mesh_functions::mesh_position_local_to_world(model,vec4f(pos,1.0));
     out.position=position_world_to_clip(out.world_position.xyz);
-    out.world_normal=mesh_functions::mesh_normal_local_to_world(v.normal,input.instance_index);
+    out.world_normal=mesh_functions::mesh_normal_local_to_world(normal,input.instance_index);
     @if(VERTEX_OUTPUT_INSTANCE_INDEX)
     out.instance_index=input.instance_index;
     return out;
@@ -156,6 +219,9 @@ struct Forecast {
     systems: array<vec4f,4>,
     state: vec4f,
     layers: vec4f,
+    air: vec4f,
+    decks: vec4f,
+    tops: vec2f,
 }
 @group(constants::MATERIAL_BIND_GROUP) @binding(7) var volume: texture_3d<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(8) var volume_sampler: sampler;
@@ -245,9 +311,9 @@ fn low_cloud(p:vec3f,h:f32,storm:f32,rain:f32,fine:bool,close:f32)->vec2f {
     // Stable air spreads into shallow sheets. Warm, unstable regions
     // form rounded cumulus. Only the storm cores rise through the gap.
     let convection=smoothstep(0.36,0.66,macro_cloud.r+env.climate.x*0.18+storm*0.53);
-    let base=forecast.layers.w+0.003*macro_cloud.g-0.0015*rain;
+    let base=forecast.layers.w*forecast.air.w+0.003*macro_cloud.g-0.0015*rain;
     let billow=field(curl*6.1+seed+0.021*drift);
-    let top=min(0.055,min(0.042,base+0.006+0.009*lift*convection+0.006*(billow.b-0.32))+0.017*rain);
+    let top=min(forecast.tops.y*forecast.air.w,min(forecast.tops.x*forecast.air.w,base+0.006+0.009*lift*convection+0.006*(billow.b-0.32))+0.017*rain);
     if h>top {return vec2f(0.0);}
     let height=(h-base)/(top-base);
     let humidity=0.055*env.climate.y+0.32*(climate.w-1.0);
@@ -279,28 +345,30 @@ fn low_cloud(p:vec3f,h:f32,storm:f32,rain:f32,fine:bool,close:f32)->vec2f {
 // Only precipitation can extend through the clearance above the bed.
 fn cloud_density(q:vec3f,fine:bool,close:f32)->vec2f {
     let r=length(q);
-    let h=r-1.;
-    if h<0. || h>0.067 {return vec2f(0.);}
+    let altitude=r-1.;
+    // Sample procedural billows in the original noise coordinates, regardless of shell size.
+    let h=altitude*forecast.air.w;
+    if altitude<0. || altitude>forecast.decks.w {return vec2f(0.);}
     let p=q/r;
     let layers=forecast.layers;
     let seed=fract(weather.z*vec3f(0.713,0.527,0.239));
     var water=vec2f(0.);
-    if h>0.056 {
+    if altitude>forecast.decks.z {
         if layers.z>0. {water.x=layers.z*cirrus(p,h,seed);}
     } else {
-        if h>0.043 && h<0.053 && layers.y>0. {
+        if altitude>forecast.decks.x && altitude<forecast.decks.y && layers.y>0. {
             water.x=layers.y*altocumulus(p,h,seed);
         }
         if layers.x>0. {
             let system=storm_field(p);
             let rain=smoothstep(0.30,0.89,system.w);
-            if rain>0. || (h>=layers.w && h<0.042) {
+            if rain>0. || (altitude>=layers.w && altitude<forecast.tops.x) {
                 water+=layers.x*low_cloud(system.xyz,h,system.w,rain,fine,close);
             }
         }
     }
-    if water.x>0. {water.x*=smoothstep(0.004,0.009,h-mountain_height(p));}
-    return water;
+    if water.x>0. {water.x*=smoothstep(0.004,0.009,(altitude-mountain_height(p))*forecast.air.w);}
+    return water*forecast.air.w;
 }
 
 // Sample along the actual light path so cloud shadows separate from
@@ -308,16 +376,17 @@ fn cloud_density(q:vec3f,fine:bool,close:f32)->vec2f {
 fn cloud_light(q:vec3f, surface:bool) -> f32 {
     let sun=sun_layer.xyz;
     let b=dot(q,sun);
-    let top=1.067;
-    let path=clamp(sqrt(max(0.0,b*b+top*top-dot(q,q)))-b,0.0,0.15);
+    let top=1.+forecast.decks.w;
+    let path=clamp(sqrt(max(0.0,b*b+top*top-dot(q,q)))-b,0.0,0.15*forecast.air.z);
     var depth=0.0;
     // Sample all altitudes, biasing the shadow taps toward the cloud
     // itself for interior lighting. Avoid wasting ground taps in clear air.
-    let gap=max(0.,1.+forecast.layers.w-0.002-length(q));
+    let gap=max(0.,1.+forecast.layers.w-0.002*forecast.air.z-length(q));
     let start=min(path,gap/max(0.1,b+0.5*path));
-    for(var j=0;j<6;j++){
-        let u=f32(j)/6.;
-        let v=(f32(j)+1.)/6.;
+    let taps=select(6,2,weather.y>1.5);
+    for(var j=0;j<taps;j++){
+        let u=f32(j)/f32(taps);
+        let v=(f32(j)+1.)/f32(taps);
         let a=select(u*u,u,surface);
         let z=select(v*v,v,surface);
         let h=start+(path-start)*0.5*(a+z);
@@ -333,13 +402,23 @@ fn close_detail(p: vec3f, n: vec3f, range: f32) -> vec4f {
     var v = vec4f(0.0);
     if range < 0.6 {
         v += (1.0-smoothstep(0.08,0.6,range))*detail(p*17.0,n);
+    }
+    if range < 0.13 {
         v += (1.0-smoothstep(0.01,0.13,range))*0.64*detail(p*89.0,n);
+    }
+    if range < 0.04 {
         v += (1.0-smoothstep(0.006,0.04,range))*0.35*detail(p*323.0,n);
     }
     if range < 0.25 {
         v += (1.0-smoothstep(0.04,0.25,range))*0.66*detail(p*73.0,n);
+    }
+    if range < 0.105 {
         v += (1.0-smoothstep(0.013,0.105,range))*0.91*detail(p*295.0,n);
+    }
+    if range < 0.038 {
         v += (1.0-smoothstep(0.005,0.038,range))*0.82*detail(p*1190.0,n);
+    }
+    if range < 0.014 {
         v += (1.0-smoothstep(0.003,0.014,range))*0.52*detail(p*4750.0,n);
     }
     return v;
@@ -355,28 +434,34 @@ fn outcrop(q: vec3f, height: f32, grain: f32) -> f32 {
     return clamp(0.48+wear+0.37*grain+0.14*strata-0.32*cracks,0.24,1.8);
 }
 
-fn moon(p: vec3f, n: vec3f, eye: vec3f, albedo: f32, range: f32) -> vec3f {
+fn moon_light(p:vec3f,normal:vec3f,eye:vec3f,screen:vec2f,footprint:f32)->vec3f {
+    let incidence=max(dot(normal,sun_layer.xyz),0.0);
+    let facing=max(dot(normal,eye),0.0);
+    let horizon=smoothstep(-0.08,0.09,dot(p,sun_layer.xyz));
+    let diffuse=incidence/(0.23+incidence+facing);
+    return vec3f(0.024,0.033,0.056)+1.85*diffuse*horizon+cursor_light(screen,footprint,horizon);
+}
+
+fn moon(p: vec3f, n: vec3f, eye: vec3f, albedo: f32, range: f32, screen:vec2f, footprint:f32) -> vec3f {
+    if env.prop.w>0.0 {return env.prop.rgb*moon_light(p,n,eye,screen,footprint);}
     let zoom=1.0-smoothstep(0.02,0.32,range);
     let fine = detail(p*1.7,n)+0.44*detail(p*6.7,n)+env.climate.w*close_detail(p,n,range);
     let normal = normalize(n+fine.xyz*(0.19+0.28*zoom));
-    let incidence = max(dot(normal,sun_layer.xyz),0.0);
-    let facing = max(dot(normal,eye),0.0);
-    let horizon = smoothstep(-0.08,0.09,dot(p,sun_layer.xyz));
-    let diffuse = incidence/(0.23+incidence+facing);
     var tone = clamp(albedo+fine.w*(0.115+0.16*zoom),0.09,1.0);
     if range<0.32 {
         let dust = granules(p*3300.0+fine.w*0.24);
         tone *= mix(1.0,0.81+0.28*dust,zoom);
     }
     let regolith = mix(vec3f(0.095,0.098,0.109),vec3f(0.84,0.78,0.72),tone*tone);
-    return regolith*(vec3f(0.024,0.033,0.056)+1.85*diffuse*horizon);
+    return regolith*moon_light(p,normal,eye,screen,footprint);
 }
 
 // The surface and the transparent sky shell integrate the same medium
 // in local units. Directions point from the camera toward the fragment.
 fn air_density(radius: f32) -> vec2f {
-    let h = max(0.0,radius-1.0);
-    return exp(-h*vec2f(86.0,295.0))*vec2f(1.0,forecast.state.z)*env.sky.w;
+    if radius>forecast.air.y {return vec2f(0.);}
+    let h = max(0.0,radius-1.0)*forecast.air.w;
+    return exp(-h*vec2f(6.0/0.07,295.0))*vec2f(1.0,forecast.state.z)*env.sky.w*forecast.air.w;
 }
 
 fn beta_r() -> vec3f {
@@ -385,13 +470,13 @@ fn beta_r() -> vec3f {
 }
 
 fn sun_transmission(q: vec3f) -> vec3f {
-    if env.sky.w<=0.0 { return vec3f(1.0); }
+    if forecast.air.x<=0.0 || env.sky.w<=0.0 { return vec3f(1.0); }
     let r2 = dot(q,q);
     let b = dot(q,sun_layer.xyz);
     // Smooth finite solar disc as the ray clears the planet's shadow.
     let lit = smoothstep(-0.014,0.014,b+sqrt(max(0.0,r2-1.0)));
     if lit<=0.0 { return vec3f(0.0); }
-    let path = max(0.0,sqrt(max(0.0,b*b+1.1449-r2))-b);
+    let path = max(0.0,sqrt(max(0.0,b*b+forecast.air.y*forecast.air.y-r2))-b);
     // Quadratic spacing resolves the dense air near the ground.
     var od = vec2f(0.0);
     for(var i=0; i<5; i++) {
@@ -415,18 +500,20 @@ struct Transport {
 fn atmosphere(end: vec3f, eye: vec3f, distance_to_eye: f32, jitter: f32) -> Transport {
     var result=Transport(vec3f(0.0),vec3f(1.0));
     let cloudy=weather.y*forecast.state.w>0.0 && any(forecast.layers.xyz>vec3f(0.));
-    if !cloudy && env.sky.w<=0.0 { return result; }
+    if forecast.air.x<=0.0 || (!cloudy && env.sky.w<=0.0) { return result; }
     // Stop at the real displaced surface or far side of the air shell.
     let b=dot(end,eye);
-    let span=min(distance_to_eye,max(0.0,sqrt(max(0.0,b*b+1.1449-dot(end,end)))-b));
+    let span=min(distance_to_eye,max(0.0,sqrt(max(0.0,b*b+forecast.air.y*forecast.air.y-dot(end,end)))-b));
     let start=end+span*eye;
     let mu=clamp(dot(-eye,sun_layer.xyz),-1.0,1.0);
     let rayleigh=0.75*(1.0+mu*mu);
     let mie=phase_hg(mu,0.76);
-    let steps=select(14.0,clamp(20.0+230.0*span,24.0,84.0),cloudy);
+    let fast=weather.y>1.5;
+    let cloud_steps=select(clamp(20.0+230.0*span*forecast.air.w,24.0,84.0),10.0,fast);
+    let steps=select(14.0,cloud_steps,cloudy);
     // Concentrate steps around an observer under the clouds. Finer
     // samples here keep the nearest billows from breaking into screen noise.
-    let bias=0.86*(1.0-smoothstep(1.03,1.075,length(end+eye*distance_to_eye)));
+    let bias=0.86*(1.0-smoothstep(0.03,0.075,(length(end+eye*distance_to_eye)-1.)*forecast.air.w));
     let step_len=span/steps;
     let phase=0.54+0.21*phase_hg(mu,0.67)+0.25*phase_hg(mu,-0.28);
     for(var i=0; i<i32(ceil(steps)); i++) {
@@ -444,11 +531,13 @@ fn atmosphere(end: vec3f, eye: vec3f, distance_to_eye: f32, jitter: f32) -> Tran
         var extinction=molecular+aerosol;
         let sunlight=sun_transmission(q);
         var source=(molecular*rayleigh+aerosol*0.84*mie)*sunlight;
-        if cloudy && r<1.067 {
+        if cloudy && r<1.+forecast.decks.w {
             let close=1.0-smoothstep(0.045,0.28,distance_to_eye-span+along);
             let water=cloud_density(q,true,close);
             if water.x+water.y>0.0 {
-                let light=cloud_light(q,false);
+                // Approximate interior darkening from local extinction in fast mode.
+                var light=1.0/(1.0+0.002*forecast.air.z*water.x);
+                if !fast {light=cloud_light(q,false);}
                 let day=smoothstep(-0.19,0.43,dot(q,sun_layer.xyz));
                 let bounce=(vec3f(0.22)+0.15*env.sky.rgb)*(0.02+day)*(0.38+0.62*smoothstep(1.021,1.048,r));
                 let direct=sunlight*(phase*light*1.42)*(1.0-0.5*close*(1.0-light));
@@ -475,12 +564,12 @@ fn water_light(p:vec3f,n:vec3f,eye:vec3f,body:vec3f,rough:f32,close:f32)->vec3f 
     let horizon=exp(-5.0*up);
     var sky_color=mix(0.38*env.sky.rgb,0.42*env.sky.rgb+vec3f(0.29,0.31,0.32),horizon);
     if close>0.0 && weather.y*forecast.state.w>0.0 && up>0.0 {
-        let bands=vec3f(forecast.layers.w+0.0047,0.047,0.061);
+        let bands=vec3f(forecast.layers.w+0.0047*forecast.air.z,0.047*forecast.air.z,0.061*forecast.air.z);
         var optical=0.;
         for(var i=0;i<3;i++){
             let radius=1.+bands[i];
             let t=sqrt(up*up+radius*radius-1.)-up;
-            optical+=cloud_density(p+t*ray,false,0.0).x*0.005;
+            optical+=cloud_density(p+t*ray,false,0.0).x*0.005*forecast.air.z;
         }
         let cover=close*smoothstep(0.0,0.2,up)*(1.0-exp(-optical));
         sky_color=mix(sky_color,vec3f(0.69,0.73,0.76),cover);
@@ -492,7 +581,7 @@ fn water_light(p:vec3f,n:vec3f,eye:vec3f,body:vec3f,rough:f32,close:f32)->vec3f 
     let spark=0.008*exp(-off_axis/width)/width+0.16*exp(-16.0*off_axis);
     let sun_color=vec3f(1.0,0.92,0.78)*spark*(0.7+3.1*fresnel);
     let day=smoothstep(-0.05,0.09,dot(p,sun));
-    return mix(body,sky_color*min(1.0,env.sky.w)*day,0.84*fresnel)+sun_color*day;
+    return mix(body,sky_color*select(0.,min(1.0,env.sky.w),forecast.air.x>0.)*day,0.84*fresnel)+sun_color*day;
 }
 
 fn ocean_color(p:vec3f,eye:vec3f,waves:Swell,depth:f32,pixel:f32,range:f32)->vec3f {
@@ -559,60 +648,39 @@ fn ocean_color(p:vec3f,eye:vec3f,waves:Swell,depth:f32,pixel:f32,range:f32)->vec
     return mix(water,bubbles,foam);
 }
 
-// Packet zero stores grid resolution. Each bin contains a contiguous range
-// of (two endpoints with half-widths, speed + travel time) triples.
-@group(constants::MATERIAL_BIND_GROUP) @binding(11) var<storage,read> channels:array<vec4f>;
-
-fn stream(p:vec3f,eye:vec3f,range:f32,pixel_width:f32,light:f32,land_color:vec3f)->vec3f {
-    if channels[0].x==0.0 || sea.scale.z<=0.0 || range>1.5 {return land_color;}
-    let side=u32(channels[0].x);
-    let cell=min(vec3u((p+1.0)*(0.5*f32(side))),vec3u(side-1u));
-    let bin=channels[1u+cell.x+side*(cell.y+side*cell.z)];
-    if bin.x==bin.y {return land_color;}
-    let curve=vec3f(noise(p*275.0),noise(p*236.0+2.0),noise(p*200.0+7.0))-0.5;
-    let q=normalize(p+curve*0.0015);
+// Each edge carries its signed distance from the centerline, half width,
+// time remaining to the outlet per unit radius and current speed.
+fn river(p:vec3f,eye:vec3f,pixel_width:f32,tangent:vec3f,bank:vec2f,flow:vec2f,screen:vec2f)->vec3f {
     let pixel=max(0.000002,pixel_width);
-    let scour=field(p*1138.0);
-    let bank=0.56+0.48*noise(p*734.0)+0.31*noise(p*2452.0)+0.16*noise(p*8192.0)
-        +0.36*(scour.r-0.5)+0.21*(noise(p*28921.0)-0.5);
-    var best=0.005;
-    var half_width=0.0;
-    var arrival=0.0;
-    var velocity=0.0;
-    var tangent=vec3f(0.0);
-    var lateral=0.0;
-    for(var i=u32(bin.x);i<u32(bin.y);i+=3u){
-        let a=channels[i];
-        let b=channels[i+1u];
-        let edge=b.xyz-a.xyz;
-        let t=clamp(dot(q-a.xyz,edge)/max(1e-12,dot(edge,edge)),0.0,1.0);
-        let center=normalize(a.xyz+edge*t);
-        let width=mix(a.w,b.w,t)*bank;
-        let d=distance(q,center)-width;
-        if d<best {
-            best=d;
-            half_width=width;
-            let flow=channels[i+2u];
-            velocity=flow.x;
-            arrival=(flow.y+(1.0-t)*length(edge)/velocity)*sea.scale.x;
-            tangent=normalize(edge);
-            lateral=dot(q-center,cross(center,tangent))*sea.scale.x;
-        }
+    let half_width=max(bank.y,0.000001);
+    let inland=smoothstep(0.0,3.5*half_width,flow.x*flow.y);
+    let lateral=bank.x*sea.scale.x;
+    let arrival=flow.x*sea.scale.x;
+    let velocity=flow.y;
+    let nl=dot(p,sun_layer.xyz);
+    let day=smoothstep(-0.09,0.08,nl);
+    let light=max(0.0,nl)*day+cursor_light(screen,pixel,day);
+    if velocity==0.0 {
+        // Wind ripples are fixed in planet space. Shore shallows follow
+        // the measured rim rather than the direction of the inflow.
+        let shelf=(1.0-bank.x)*bank.y*sea.scale.x+flow.x*110.0;
+        let grain=noise(p*sea.scale.x*0.018);
+        let stones=noise(p*sea.scale.x*0.095);
+        let wind=field(p*sea.scale.x*0.0016+vec3f(weather.x*0.0012));
+        let ripple=0.065*(1.0-smoothstep(2.0,12.0,pixel*sea.scale.x));
+        let normal=normalize(p+ripple*(wind.xyz-0.5));
+        let shallows=mix(env.colors[2].rgb,env.colors[1].rgb,0.32+0.54*stones);
+        let water=mix(env.colors[0].rgb,env.colors[1].rgb,0.13+0.36*grain);
+        let tint=mix(shallows,water,smoothstep(0.0,95.0,shelf+39.0*(grain-0.5)));
+        let reflection=water_light(p,normal,eye,tint*(0.04+light)*(0.63+0.39*stones),0.08,1.0);
+        return surface_tint(reflection,p,nl,day);
     }
-    let margin=min(0.00032,0.65*half_width+0.000038);
-    if best>pixel+margin || half_width<=0.000001 {return land_color;}
-    let center_weight=saturate(-best/half_width);
+    let scour=field(p*1138.0);
+    let center_weight=saturate(1.0-abs(bank.x)/half_width);
     let detail_fade=1.0-smoothstep(3.0,17.0,pixel*sea.scale.x);
-    let bed=field(q*sea.scale.x*0.0041);
-    let gravel=noise(q*sea.scale.x*0.15);
+    let bed=field(p*sea.scale.x*0.0041);
+    let gravel=noise(p*sea.scale.x*0.15);
     let rock=0.64*bed.g+0.36*gravel;
-    let edge_cover=1.0-smoothstep(-pixel,margin+pixel,best);
-    let sediment=smoothstep(0.25,0.73,0.45*rock+0.55*scour.g);
-    let bar=(1.0-smoothstep(0.0,margin*(0.2+0.82*sediment),best))*sediment;
-    let stones=mix(env.colors[6].rgb,env.colors[2].rgb,gravel*sediment);
-    let bank_color=mix(land_color*(0.25+0.45*rock),stones*(0.03+light),bar);
-    let wet=mix(land_color,bank_color,edge_cover);
-
     // Arrival time is continuous across changes in speed. Offsetting it
     // by the clock advects eddies downstream, while bank detail stays fixed.
     let current=vec3f((arrival+weather.x)*0.13,lateral*0.115,bed.r*2.4+0.49*scour.g);
@@ -629,17 +697,77 @@ fn stream(p:vec3f,eye:vec3f,range:f32,pixel_width:f32,light:f32,land_color:vec3f
 
     let reflection=water_light(p,normal,eye,body,0.084+0.11*rough,detail_fade);
     let white=smoothstep(0.62,0.91,0.54*eddy+0.46*riffle);
-    let foam=rough*white*detail_fade*smoothstep(0.27,0.72,rock);
+    // The bake reserves values above four for whitewater. Long
+    // streaks follow travel time over the lip and break up downstream.
+    let rapid=smoothstep(4.0,4.5,velocity);
+    let face=smoothstep(4.65,6.0,velocity);
+    var foam=rough*white*detail_fade*smoothstep(0.27,0.72,rock);
+    if rapid>0.0 {
+        let threads=noise(vec3f(lateral*0.34,arrival*0.025+weather.x*0.45,eddy));
+        let froth=smoothstep(0.33,0.78,0.48*riffle+0.52*threads);
+        let lace=smoothstep(0.37,0.69,threads+0.24*(eddy-0.5));
+        let spray=smoothstep(0.34,0.74,0.65*riffle+0.35*gravel);
+        let curtain=mix(0.30,0.09+0.41*lace+0.17*spray,detail_fade);
+        foam+=rapid*(0.08+0.52*mix(0.44,froth,detail_fade))+face*curtain;
+    }
     let glimmer=reflection*(1.0+detail_fade*0.38*(eddy-0.5))+vec3f(0.83,0.91,0.95)*foam*light;
-    let fringe=pixel+min(0.000041,0.13*half_width);
-    let mask=(1.0-smoothstep(-fringe,fringe,best))*min(1.0,half_width/pixel);
-    return mix(land_color,mix(wet,glimmer,mask),1.0-smoothstep(0.52,1.5,range));
+    // Leave a broken line of gravel at the bank and lighten the plume
+    // where the last few channel widths meet coastal water.
+    let reach=(0.07+0.28*scour.r+0.20*(gravel-0.5))*(1.0-0.75*face);
+    let gravel_edge=1.0-smoothstep(reach-0.08,reach+0.06,center_weight);
+
+    let stones=mix(env.colors[6].rgb,env.colors[2].rgb,gravel*0.7);
+    let plume=mix(env.colors[1].rgb,env.colors[2].rgb,0.45+0.33*bed.g);
+    let tide_edge=0.24*(bed.r-0.5)+0.13*(gravel-0.5);
+    let estuary=mix(plume*0.72,env.colors[1].rgb*1.45,smoothstep(-0.16,0.48,tide_edge-flow.x));
+    let water=mix(estuary*(0.03+light),glimmer,0.18+0.82*inland);
+    var color=mix(water,stones*(0.03+light)*(0.22+rock*0.53),gravel_edge*inland);
+    color*=mix(vec3f(1.0),sun_transmission(p),day);
+    if weather.y*forecast.state.w>0.0 && nl>0.0 {
+        color*=cloud_light(p,true);
+    }
+    return color;
 }
 
-fn planet(p: vec3f, n: vec3f, eye: vec3f, data: vec2f, range: f32, angular_pixel:f32) -> vec3f {
+fn cursor_light(pixel:vec2f, footprint:f32, day:f32)->f32 {
+    if env.brightness<=0.0 || day>=1.0 {return 0.0;}
+    let radius=min(env.light_radii.x*view.viewport.w,env.light_radii.y/max(1e-9,footprint));
+    let fade=smoothstep(0.55,1.0,distance(pixel,env.cursor)/radius);
+    return env.brightness*(1.0-fade)*(1.0-day);
+}
+
+fn land_light(p:vec3f,normal:vec3f,zoom:f32,day:f32,torch:f32)->vec3f {
+    let sun=sun_layer.xyz;
+    let nl=dot(p,sun);
+    var light = (max(0.0,dot(normal,sun))+0.10*zoom*max(0.0,nl))*day;
+    if torch>0.0 {
+        let side=normalize(cross(p,select(vec3f(0.,1.,0.),vec3f(1.,0.,0.),abs(p.y)>0.99)));
+        light+=torch*max(0.0,dot(normal,normalize(p+0.8*side)));
+    }
+
+    return vec3f(0.008,0.014,0.028)+1.44*light;
+}
+
+fn surface_tint(albedo:vec3f,q:vec3f,nl:f32,day:f32)->vec3f {
+    var color=albedo;
+    color*=mix(vec3f(1.0),sun_transmission(q),day);
+    if weather.y*forecast.state.w>0.0 && nl>0.0 && length(q)<1.+forecast.decks.w {
+        color*=cloud_light(q,true);
+    }
+    return color;
+}
+
+fn planet(p: vec3f, n: vec3f, eye: vec3f, data: vec2f, range: f32, angular_pixel:f32, screen:vec2f) -> vec3f {
     let sun = sun_layer.xyz;
     let q = p*(1.0+max(0.0,data.x));
     let zoom=1.0-smoothstep(0.03,0.36,range);
+    if env.prop.w>0.0 {
+        let nl=dot(p,sun);
+        let day=smoothstep(-0.09,0.08,nl);
+        let torch=cursor_light(screen,range*angular_pixel,day);
+        let lit=land_light(p,n,zoom,day,torch);
+        return surface_tint(env.prop.rgb*lit,p*(1.0+data.x),nl,day);
+    }
     let fine = detail(p*1.1,n)+0.45*detail(p*4.8,n)+env.climate.w*close_detail(q,n,range);
     let slope = 1.0-clamp(dot(n,p),0.0,1.0);
     var waves:Swell;
@@ -662,7 +790,8 @@ fn planet(p: vec3f, n: vec3f, eye: vec3f, data: vec2f, range: f32, angular_pixel
     let normal=normalize(mix(p-waves.slope,n+(0.29+0.27*zoom)*fine.xyz,land));
     let nl = dot(p,sun);
     let day = smoothstep(-0.09,0.08,nl);
-    let light = (max(0.0,dot(normal,sun))+0.10*zoom*max(0.0,nl))*day;
+    let torch=cursor_light(screen,range*angular_pixel,day);
+    let lighting=land_light(p,normal,zoom,day,torch);
 
     let arid = env.colors[3].rgb;
     let grass = env.colors[4].rgb;
@@ -685,7 +814,8 @@ fn planet(p: vec3f, n: vec3f, eye: vec3f, data: vec2f, range: f32, angular_pixel
         let crowns = granules(q*1540.0+grain*0.41);
         let trees = (0.46+0.81*crowns+0.32*grain)*mix(0.7,1.24,noise(q*432.0));
         let rock = max(cliff,smoothstep(0.012,0.12,slope));
-        var local = mix(1.0+grain*0.62,trees,canopy);
+        let painted=canopy*painted_crowns(p);
+        var local = mix(1.0+grain*0.62,trees,painted);
         local = mix(local,stone,rock);
         let fissure = 1.0-smoothstep(0.0,0.21,granules(q*210.0+fine.w*0.13));
         let frost = (1.0-fissure*0.42+grain*0.31);
@@ -695,12 +825,11 @@ fn planet(p: vec3f, n: vec3f, eye: vec3f, data: vec2f, range: f32, angular_pixel
             local = mix(local,1.0+ripple*0.21+grain*0.4,1.0-rock);
         }
         if env.style.x==3.0 {veins=fissure*smoothstep(0.44,0.69,noise(q*187.0))*zoom;}
-        if env.style.x==4.0 {veins=pow(crowns,4.0)*smoothstep(0.65,0.92,noise(q*1300.0))*canopy*zoom;}
+        if env.style.x==4.0 {veins=pow(crowns,4.0)*smoothstep(0.65,0.92,noise(q*1300.0))*painted*zoom;}
         soil*=max(0.18,mix(1.0,local,zoom*env.climate.w));
     }
 
     let shelf = exp(min(0.0,elevation)*690.0);
-    let lighting=vec3f(0.008,0.014,0.028)+1.44*light;
     var color=soil*lighting;
     if env.style.x==3.0 {
         color=mix(mix(env.colors[0].rgb,env.colors[1].rgb,shelf)*lighting,color,land);
@@ -709,17 +838,12 @@ fn planet(p: vec3f, n: vec3f, eye: vec3f, data: vec2f, range: f32, angular_pixel
         let damp=1.0-smoothstep(0.0,3.0+0.22*sea.wind.w,-depth);
         color*=1.0-0.42*zoom*damp;
         if land<1.0 {
-            color=mix(ocean_color(p,eye,waves,max(0.0,depth),pixel,range),color,land);
+            let lit_sea=mix(env.colors[0].rgb,env.colors[1].rgb,0.7*shelf)*torch;
+            color=mix(ocean_color(p,eye,waves,max(0.0,depth),pixel,range)+lit_sea,color,land);
         }
     }
     color=mix(color,env.colors[7].rgb*lighting,polar);
-    if land>0.0 && env.style.x!=3.0 {
-        color=mix(color,stream(p,eye,range,angular_pixel*range,light,color),land*(1.0-polar));
-    }
-    color*=mix(vec3f(1.0),sun_transmission(q),day);
-    if weather.y*forecast.state.w>0.0 && nl>0.0 && length(q)<1.067 {
-        color*=cloud_light(q,true);
-    }
+    color=surface_tint(color,q,nl,day);
     // Molten channels and bioluminescent forest margins remain visible at night.
     if env.style.x==3.0 {
         let crust = smoothstep(-0.22,0.21,region+fine.w*0.32);
@@ -810,7 +934,22 @@ fn fragment(in: VertexOutput) -> @location(0) vec4f {
         return vec4f(air.radiance/max(0.00001,opacity),opacity);
     }
     let range = length(view.world_position-pos)/center_radius.w;
-    if layer>0.5 {return vec4f(moon(p,n,eye,in.uv.y,range),1.0);}
+    if layer>0.5 {return vec4f(moon(p,n,eye,in.uv.y,range,in.position.xy,range*angular_pixel),1.0);}
     let air=atmosphere(offset,eye,range,jitter);
-    return vec4f(air.radiance+air.transmission*planet(p,n,eye,in.uv,range,angular_pixel),1.0);
+    @if(VERTEX_UVS_B && !VERTEX_COLORS) {
+        if layer<0.5 && env.prop.w==0.0 {
+            // Break up the seaward edge of the opaque plume, revealing
+            // the underlying wave surface through the last part of the tip.
+            if in.uv_b.x< -0.1 {
+                let side=abs(in.uv.x)/max(in.uv.y,0.000001);
+                let fade=smoothstep(0.24,1.0,-in.uv_b.x+0.14*side);
+                if jitter<fade {discard;}
+            }
+            let water=river(p,eye,range*angular_pixel,n,in.uv,in.uv_b,in.position.xy);
+            return vec4f(air.radiance+air.transmission*water,1.0);
+        }
+    }
+    let data=select(in.uv,vec2f(length(offset)-1.0,0.0),env.prop.w>0.0);
+    let land=planet(p,n,eye,data,range,angular_pixel,in.position.xy);
+    return vec4f(air.radiance+air.transmission*land,1.0);
 }

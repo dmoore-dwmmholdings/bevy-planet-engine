@@ -1,6 +1,6 @@
 # Rivers, waves and tides
 
-The shoreline changes on several timescales. A crest passes in seconds, the tide moves the waterline as the moon travels overhead, and rain upstream feeds rivers that empty into the sea. You can [sample the ocean](#scale-and-sampling) or [follow a river downstream](#drainage-and-water-balance) without rendering either one.
+The shoreline changes on several timescales. A crest passes in seconds, the tide moves the waterline as the moon travels overhead, and surface detail travels down the baked river network. You can [sample the ocean](#scale-and-sampling) or [follow a river downstream](#drainage-and-water-balance) without rendering either one.
 
 ## Research and implementation
 
@@ -14,7 +14,7 @@ The shoreline changes on several timescales. A crest passes in seconds, the tide
 
 ## Scale and sampling
 
-Set the physical size of the ocean with `world.profile.water.radius_m`. The demo planet has a radius of 100 km, a surface gravity of 9.81 m/s² and a reference wind speed of 10 m/s. You can change each independently.
+Set the physical size of the ocean with `world.profile.physics.radius_m`. The demo planet has a radius of 100 km, a derived surface gravity of about 0.154 m/s² and a reference wind speed of 10 m/s. Set `world.profile.physics.gravity_m_s2 = Some(9.81)` for Earth-like gravity at any radius. This also changes the [automatic atmosphere](weather.md#atmosphere-height).
 
 Try setting the radius to 6,371,000 m, about the size of Earth. A wave that's 50 m long now covers a much smaller fraction of the globe. From the same orbital view it may occupy less than one pixel. Scaling the planet's Bevy transform leaves those physical measurements alone.
 
@@ -44,22 +44,42 @@ Terrain queries and colliders use mean sea level. The full wave sum can also dif
 
 ## Drainage and water balance
 
-A fixed 92,162-vertex icosphere samples the same terrain function as the visible globe. Camera refinement leaves this network intact. Ocean vertices seed the priority queue. Each land sample drains to an earlier neighbor. Catchments with at least ten samples contribute channel segments. Smaller upstream catchments feed those segments as local runoff. Small coastal catchments with no modeled channel are omitted. A world with no ocean outlets has no modeled rivers.
+Planet generation samples raw terrain at 368,642 points on an icosphere. A priority queue starts at the ocean and routes each inland point to a neighbor that already has a drainage path. On an oceanless world, selected enclosed depressions can act as terminal lakes. Moisture-weighted runoff accumulates downstream. A channel starts where the accumulated runoff passes a threshold.
 
-A reach of length L and speed v stores volume S with residence time τ = L/v. For incoming rate I during one step, the solution is S′ = S exp(−Δt/τ) + I τ (1 − exp(−Δt/τ)). Outflow volume equals old storage plus input minus new storage. The solver transfers it to the downstream neighbor or counts it at the ocean boundary. Base runoff depends on moisture. The [storm field](weather.md) adds rainfall that varies in space and time.
+The generator probes across valleys, bends the paths toward low ground and cuts descending beds through local rises. Discharge and valley confinement determine width. Headwaters taper, tributaries share their receiving cross section, and some broad reaches split into braids or secondary coastal outlets. Widths are exaggerated for readability. Retained basins have a level surface, a sampled shoreline and, where applicable, an outlet and downstream spillway. Lake contours use 96 radial samples, so a single basin cannot represent islands or deeply overhanging inlets.
 
-The demo routes 75 hydrological seconds per quarter second of playback so runoff responds within a play session. A backward seek or jump over 60 seconds restarts from steady base flow with up to 60 seconds of replay. The shader accumulates travel time along the rounded channel centerline, starting at the mouth. Adding elapsed time to that coordinate carries surface detail downstream at the local modeled speed, even where adjacent reaches differ in speed. The two sides of a junction agree on arrival time. Source channels taper upstream and widen toward the receiving channel. Wet banks, shallow margins and ripples vary with local width, speed and bed texture. Channel widths are stylized for readability. Routing follows the depression-filled drainage graph. Fine terrain can rise across a rendered channel. The renderer shades water onto the ground and does not excavate beds, model lake volumes, flood adjacent land or feed the outflow back into mean sea level.
+The terrain and water meshes share these cross sections. The shader moves ripples along the baked travel times and adds whitewater on steep segments. Camera refinement, weather and the clock leave the graph and channel widths unchanged. The renderer runs no erosion or flow simulation. The standalone `RiverNetwork::step` reservoir model is optional for applications that explicitly track storage and discharge. Calling it on a separate graph leaves the rendered channels unchanged.
+
+### Query and reuse a planet
+
+Keep a `SurfaceSampler` for gameplay. Coordinates use body-local unit directions. Path levels and site depths use fractions of the body radius. The water and crossing queries report distances in meters.
 
 ```rust
-use bevy_planet_engine::{RiverNetwork, World};
+use bevy_planet_engine::{Body, World};
 
-let world = World::default();
-let mut rivers = RiverNetwork::new(world);
-let budget = rivers.step(world, &world.weather(12.0), 75.0);
-let stored_m3 = rivers.storage_m3();
+let sampler = World::default().sampler(Body::Planet);
+if let Some(point) = sampler.river_path(0).nth(2) {
+    let water = sampler.water_at(point.direction);
+    let boat_fits = sampler.navigable(point.direction, 0.6, 3.0);
+    if let Some(crossing) = sampler.crossing(point.direction) {
+        let ford = crossing.ford(0.4, 0.25, 1.0);
+        let bridge = crossing.bridge(80.0, 0.08);
+    }
+}
 ```
 
-In an existing scene query `Rivers` on a planet's surface child. Its `network()` becomes available after background generation. Each reach exposes local endpoints, its receiver, storage, discharge and speed. Rebuild a standalone network when changing the terrain or physical radius.
+`navigable` samples a local footprint. Check the entire route for a moving boat. A crossing is a candidate with dry approaches. Check obstructions, foundations and deck clearance separately. Use `branches()`, `branch_path(i)` and `lakes()` for secondary arms and standing water. For collision, `bed_mesh` includes the riverbed and ocean floor. Query the sampler directly for channels narrower than a collision triangle.
+
+In a Bevy scene, query `Rivers` on the planet's terrain entity. Wait for `pending()` to clear before inspecting the network. Wet planets normally draw a single water mesh. Inserting the `TiledWater` resource before generation enables up to 24 independently culled water meshes per planet. Measure the draw-call cost for your camera path. Use `water_entities()` for all children. Water is range culled beyond 12 planet radii.
+
+Use `world.bake_planet(resolution)` and `PlanetBake::write_to` to save a trusted local cache before spawning. Restore with `world.read_planet(resolution, reader)` and spawn the bake alongside a matching `CelestialBody`. The plugin consumes the base mesh once. The cache contains terrain and hydrology. Spatial indices and GPU water geometry are rebuilt on load. Treat format, recipe and checksum errors as cache misses. Keep game saves separate.
+
+```sh
+cargo run --release --locked --example planet_cache -- target/planet-42.bpe
+cargo run --release --locked -p planet-viewer -- --lake --clear --cache-dir target/planet-cache
+```
+
+The viewer caches only startup recipes. Repeat the second command to reuse the bake. Changing resolution or terrain inputs selects a new file. Old versions can be removed when no longer needed.
 
 ## Repeat the visual checks
 
@@ -78,4 +98,4 @@ cargo run --locked -- --planet --yaw -36 --tilt 83 --altitude 0.009 --sea-wind 0
 cargo run --locked -- --planet --yaw -36 --tilt 83 --altitude 0.009 --sea-wind 0 --tides 5 --time 60 --clear --capture later-coast.png
 ```
 
-On seed 42 both river frames selected the same channel at 40.59 m³/s. At 1440 × 900, with wind waves off and tides amplified fivefold, the land-water transition moved by 2–5 pixels across five sampled columns in the coast pair. Those shifts depend on the terrain and camera. At the normal 1× gain the effect can be subtle.
+Use `--braid`, `--delta`, `--falls` or `--lake` instead of `--river` to inspect other features. Seed and terrain settings determine which features exist. Add `--sea -0.02 --relief 0.45` to the lake view for a low-relief basin.

@@ -74,7 +74,8 @@ cargo run --locked -- --planet --editor --preset fungal --terrain islands --sky 
 | `--temperature`, `--moisture` | −1 to 1 |
 | `--sky`, `--density`, `--clouds` | RRGGBB, 0–3, 0–2 |
 | `--low-clouds`, `--mid-clouds`, `--high-clouds` | Independent density multipliers from 0 to 2 |
-| `--cloud-base` | Low cloud base in radii, 0.018–0.029, default 0.024 |
+| `--atmosphere-m` | Explicit height above sea level in meters. Omit for automatic or set to 0 for airless. |
+| `--cloud-base` | Low cloud base as a share of atmosphere height, 18/70–29/70, default 24/70 |
 | `--haze`, `--wind` | 0–3 aerosol strength, −2 to 2 signed wind multiplier |
 | `--storms`, `--weather-speed` | 0–2 storm intensity, 0–4 weather rate |
 | `--time` | Starting time in seconds, also used for still captures |
@@ -86,6 +87,8 @@ Once the drainage network is ready, press **R** to jump to a sunlit river. Scrol
 
 The overlay estimates the tide and wave height directly below the camera. Over land, the numbers tell you how high the open sea would be at that point. To go straight back to the river on your next visit, start the viewer with `--river --altitude 0.009`.
 
+Try `--lake`, `--falls`, `--braid` or `--delta` to inspect different parts of the drainage network. Add `--cache-dir target/planet-cache` to reuse the generated world on later launches. The [water guide](docs/water.md#query-and-reuse-a-planet) covers gameplay queries and cache loading.
+
 | River current and banks | Wind waves and coastal foam |
 | --- | --- |
 | [![A river bend with shallow banks](docs/channels.png)](docs/channels.png) | [![Wind waves](docs/water-coast.png)](docs/water-coast.png) |
@@ -96,13 +99,13 @@ cargo run --locked -- --planet --altitude 0.009 --yaw -15 --tilt 72 --time 36
 cargo run --locked -- --planet --yaw -36 --tilt 83 --altitude 0.009 --sea-wind 16 --clear
 ```
 
-Open **G → Water** to experiment with the scale of the waves. In Orbit Workshop, the radius on the left sets how large the world looks in the scene. The physical radius on the right tells the water model how many meters that distance represents.
+Open **G → Surface → World radius** and **G → Water** to experiment with the scale of the waves. In Orbit Workshop, the radius on the left sets how large the world looks in the scene. The physical radius on the right tells the water model how many meters that distance represents.
 
 The prevailing wind scales the sea wind you set here. Turn the sea wind down to zero to see the tide on its own. If clouds block your view, press **C** or launch with `--clear`. The underlying weather keeps evolving.
 
 | Viewer flags | Values |
 | --- | --- |
-| `--radius-km`, `--gravity` | 20–20,000 km, 0.5–40 m/s². Defaults are 100 km and 9.81 m/s². |
+| `--radius-km`, `--gravity` | 20–20,000 km (default 100 km). Gravity derives from radius unless overridden in m/s² (0.01–1,000). |
 | `--sea-wind` | 0–32 m/s, default 10 |
 | `--tides` | 0–5×, default 1 |
 | `--runoff` | 0–3×, default depends on the preset |
@@ -110,6 +113,13 @@ The prevailing wind scales the sea wind you set here. Turn the sea wind down to 
 The viewer moon completes an orbit in four minutes. In a host game the tidal forces follow the positions and masses of the scene's moons and stars. See [water research, equations and Bevy queries](docs/water.md) for the scale assumptions, limits, source papers and water balance tests.
 
 ## Watch the weather
+
+Open **G → Atmosphere** in either editor. **Mode** switches between Automatic and Explicit. Adjusting **Height** switches to Explicit and shows meters. Switch back to Automatic to follow gravity again. See [how height is calculated](docs/weather.md#atmosphere-height).
+
+```sh
+cargo run --locked -- --planet --editor --atmosphere-m 15000
+cargo run --locked -- --planet --atmosphere-m 0
+```
 
 Leave the camera still for half a minute and watch the shadows travel across the ocean. In the **G** panel you can reverse the wind with a negative value or turn storms down to zero to see only fair-weather clouds. Set weather speed to zero to hold the clouds still while the water moves. **Space** pauses the whole scene.
 
@@ -140,6 +150,8 @@ cargo run --locked -- --planet --seed 2048 --altitude 0.022 --yaw -40 --tilt 72 
 
 From orbit, you're looking at the original mesh. Once the camera comes within 1.58 radii of the center, `PlanetPlugin` starts splitting edges around the point directly below you. It samples the new vertices with the same terrain function you can call from your own code. As you pull back, the plugin restores the original mesh.
 
+The GPU blends newly split edges from the parent triangle to their sampled position. Normals and terrain attributes move with them. Triangle counts still change in steps. The camera viewport and perspective field of view influence the refinement radius. With the engine material and at least 65,536 base vertices, a separate outer mesh stays in place while a smaller patch updates, including when ground contacts are enabled.
+
 The shader also reveals smaller features as they come into view. Look for layers in exposed rock, cracks in the ice and ripples along the dunes.
 
 Use `LodSettings` to set a limit on how many extra vertices each body can use. Refinement stops at the last complete ring that fits within that limit.
@@ -153,6 +165,8 @@ app.insert_resource(LodSettings { levels: 8, max_extra_vertices: 160_000 });
 Each body refines one patch at a time, so a sudden camera move can briefly leave the previous mesh visible. If ridgelines still look angular after the camera settles, raise the vertex budget. Refinement changes only the visible mesh. Any colliders you created stay as they were.
 
 When several cameras can see a body, the closest active 3D camera with matching render layers drives refinement. Add `IgnoreTerrainLod` to a secondary camera to keep it from influencing the mesh.
+
+To measure refinement, run `cargo run --release --locked --example planet_benchmark -- --contacts --repeat`. The example repeats a 240-frame camera path at 1440 × 900 after a warm-up. Add `--multi` for three planets, `--clouds` for cloud rendering or `--tiles` for water culling. It reports frame intervals including renderer pacing, changes in the total number of extra vertices and new mesh payload bytes. These are CPU-side mesh sizes before driver padding. Use a GPU profiler for actual transfer times.
 
 ## Reproduce a view
 
@@ -168,7 +182,7 @@ cargo run --locked -- --planet --altitude 0.009 --yaw -36 --tilt 83 --clear --ca
 | --- | --- |
 | [![Moon close-up](docs/moon.png)](docs/moon.png) | [![Cloudless planet](docs/planet.png)](docs/planet.png) |
 
-Choose an existing output directory. With `--capture`, the viewer opens a window, freezes the scene and waits until terrain refinement has been idle for 90 frames. It then writes the PNG and exits. The overlay stays hidden, but you can include the generator panel with `--editor`.
+Choose an existing output directory. With `--capture`, the viewer freezes the scene and renders at 1440 × 900 offscreen. It waits for water generation and 90 frames of idle terrain refinement. It then writes the PNG and exits. The overlay stays hidden, but you can include the generator panel with `--editor`.
 
 To keep looking around after the scene loads, leave off `--capture FILE.png`. You can still freeze the scene with `--still` or hide the overlay with `--no-hud`.
 
@@ -316,6 +330,8 @@ For a side view, add `Landscape2dPlugin` and put `Landscape2d::new(Preset::Tempe
 Run `cargo run --locked --example landscape` and press **G** to place a sprite on the ground. Use **WASD** to move, **− / +** to zoom and **1–6** to switch worlds.
 
 ## Verify
+
+Before publishing a release that changes lighting in `src/surface.wesl`, notify the maintainers of games that patch it. Coordinate the first release with `SurfaceLight` so they can [remove the shader patch and cursor tag](docs/rts.md#reveal-terrain-under-the-cursor) when they upgrade.
 
 ```sh
 cargo fmt --all --check

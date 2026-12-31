@@ -1,0 +1,296 @@
+//! Local, camera-independent gameplay queries against generated water.
+use crate::{
+    Branch, SurfaceSampler,
+    channels::{LAKE, STEPS, Segment},
+};
+use bevy::prelude::*;
+
+/// Indices refer to the sampler's immutable arrays.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WaterKind {
+    /// Includes the exposed seabed of dry moons.
+    Dry,
+    /// Mean sea surface.
+    Ocean,
+    /// Standing water, indexed into the lake list.
+    Lake(usize),
+    /// Main channel, indexed into the reach list.
+    River(usize),
+    /// Secondary channel, indexed into the branch list.
+    Branch(usize),
+}
+
+/// Local depth and current at generation time, in physical units.
+#[derive(Clone, Copy, Debug)]
+pub struct WaterInfo {
+    /// Water body at this position.
+    pub kind: WaterKind,
+    /// Vertical clearance to the bed in meters.
+    pub depth_m: f32,
+    /// Local channel width in meters. Open water has no channel width.
+    pub width_m: Option<f32>,
+    /// Downstream grade, measured as fall over horizontal distance.
+    pub grade: f32,
+    /// Generated mean reach speed. Standing water and ocean report zero.
+    pub speed_m_s: f32,
+}
+
+/// A sampled cross section with dry approach points on both banks.
+/// Values are independent of terrain refinement.
+#[derive(Debug, Clone, Copy)]
+pub struct Crossing {
+    /// Left and right approaches in body space.
+    pub banks: [Dir3; 2],
+    /// Arc distance between the approaches, in meters.
+    pub span_m: f32,
+    /// Deepest sample between approaches, in meters.
+    pub depth_m: f32,
+    /// Maximum absolute bed slope across the sampled section.
+    pub slope: f32,
+    /// Absolute rise over span between the two bridge supports.
+    pub deck_grade: f32,
+    /// Mean reach speed in meters per second.
+    pub speed_m_s: f32,
+}
+impl Crossing {
+    /// Test marching limits for this sampled ford.
+    pub fn ford(&self, depth_m: f32, slope: f32, speed_m_s: f32) -> bool {
+        self.depth_m <= depth_m && self.slope <= slope && self.speed_m_s <= speed_m_s
+    }
+    /// Test span and approach height difference for a bridge.
+    pub fn bridge(&self, span_m: f32, grade: f32) -> bool {
+        self.span_m <= span_m && self.deck_grade <= grade
+    }
+}
+impl SurfaceSampler {
+    fn physical_radius(&self) -> f32 {
+        self.world.profile.physics.radius()
+    }
+
+    /// CPU buffer capacity for a shared drainage bake, counted once per
+    /// surface recipe. Excludes terrain, render meshes and allocator overhead.
+    pub fn hydrology_bytes(&self) -> usize {
+        let Some(c) = self.channels.as_ref().and_then(|b| b.get()) else {
+            return 0;
+        };
+        c.network.buffer_bytes()
+            + c.segments.capacity() * size_of::<Segment>()
+            + c.lakes.capacity() * size_of::<crate::Lake>()
+            + c.lakes
+                .iter()
+                .map(|l| size_of_val(l.shoreline()))
+                .sum::<usize>()
+            + c.branches.capacity() * size_of::<Branch>()
+            + (c.pages.capacity() + c.offsets.capacity() + c.indices.capacity()) * size_of::<u32>()
+    }
+
+    /// Braid and delta paths. A branch draws from its parent reach's flow.
+    pub fn branches(&self) -> &[Branch] {
+        self.channels
+            .as_ref()
+            .map_or(&[], |b| &b.get().unwrap().branches)
+    }
+
+    fn water_segment(&self, p: Dir3) -> (WaterInfo, Option<&Segment>) {
+        let radius = self.physical_radius();
+        let mut info = WaterInfo {
+            kind: WaterKind::Dry,
+            depth_m: 0.,
+            width_m: None,
+            grade: 0.,
+            speed_m_s: 0.,
+        };
+        let Some(map) = self.channels.as_ref().and_then(|b| b.get()) else {
+            info.depth_m = self.site(p).depth * radius;
+            if info.depth_m > 0. {
+                info.kind = WaterKind::Ocean;
+            }
+            return (info, None);
+        };
+        let (_, depth, id) = map.locate(*p, self.raw(*p).x);
+        info.depth_m = depth * radius;
+        if depth <= 0. {
+            return (info, None);
+        }
+        let Some(id) = id else {
+            info.kind = WaterKind::Ocean;
+            return (info, None);
+        };
+        if id & LAKE != 0 {
+            info.kind = WaterKind::Lake((id ^ LAKE) as usize);
+            return (info, None);
+        }
+        let s = &map.segments[id as usize];
+        let reach = id as usize / STEPS;
+        let reaches = map.network.reaches();
+        let parent = if let Some(offset) = (id as usize).checked_sub(reaches.len() * STEPS) {
+            let j = offset / crate::branches::BRANCH_STEPS;
+            info.kind = WaterKind::Branch(j);
+            map.branches[j].reach
+        } else {
+            info.kind = WaterKind::River(reach);
+            reach
+        };
+        info.speed_m_s = reaches[parent].speed_m_s;
+        info.width_m = Some(2. * radius * s.a.width.lerp(s.b.width, s.nearest(*p).0));
+        info.grade = s.grade();
+        (info, Some(s))
+    }
+
+    /// Classify water using the same winning channel and bed as site().
+    pub fn water_at(&self, point: Dir3) -> WaterInfo {
+        self.water_segment(point).0
+    }
+
+    /// Local navigation clearance in meters, sampled at the center and
+    /// eight points around the vessel. Excludes rapids and waterfall faces.
+    pub fn navigable(&self, point: Dir3, draft_m: f32, beam_m: f32) -> bool {
+        if !draft_m.is_finite() || !beam_m.is_finite() || draft_m < 0. || beam_m < 0. {
+            return false;
+        }
+        let clear = |p| {
+            let w = self.water_at(p);
+            w.depth_m > 0.
+                && w.depth_m >= draft_m
+                && w.grade < 0.13
+                && w.width_m.is_none_or(|v| v >= beam_m)
+        };
+        if !clear(point) {
+            return false;
+        }
+        let (a, b) = point.any_orthonormal_pair();
+        let r = beam_m * 0.5 / self.physical_radius();
+        r < 1.
+            && (0..8).all(|k| {
+                let (s, c) = (k as f32 * std::f32::consts::FRAC_PI_4).sin_cos();
+                clear(Dir3::new_unchecked(
+                    (*point * r.cos() + r.sin() * (a * s + b * c)).normalize(),
+                ))
+            })
+    }
+
+    /// Find dry supports across a river near a wet point. Reject obstructions,
+    /// open water, junctions and whitewater. Test the returned span and
+    /// slope limits against the intended bridge or unit.
+    pub fn crossing(&self, point: Dir3) -> Option<Crossing> {
+        let (info, s) = self.water_segment(point);
+        let s = s?;
+        if info.grade >= 0.13 {
+            return None;
+        }
+        let t = s.nearest(*point).0;
+        let center = s.a.point.lerp(s.b.point, t).normalize();
+        let side = s.a.point.cross(s.b.point).try_normalize()?;
+        let half = s.a.width.lerp(s.b.width, t) * 1.35;
+        let radius = self.physical_radius();
+        let at =
+            |i: i32| Dir3::new_unchecked((center + side * half * (i as f32 / 16.)).normalize());
+        let banks = [at(-16), at(16)];
+        // The two directions can round to a dot product of one for
+        // narrow rivers. The tangent-plane construction gives the exact arc.
+        let span_m = radius * 2. * half.atan();
+        let mut prev = self.site(banks[0]);
+        if prev.depth > 0. || span_m <= 0. {
+            return None;
+        }
+        let start = prev.elevation;
+        let mut slope = 0f32;
+        let mut depth_m = 0f32;
+        for i in -15..=16 {
+            let p = at(i);
+            let w = self.water_at(p);
+            if (w.kind != WaterKind::Dry && w.kind != info.kind)
+                || (i.abs() <= 10 && w.kind == WaterKind::Dry)
+                || w.grade >= 0.13
+            {
+                return None;
+            }
+            let site = self.site(p);
+            depth_m = depth_m.max(w.depth_m);
+            slope = slope.max((site.elevation - prev.elevation).abs() * radius * 32. / span_m);
+            prev = site;
+        }
+        if prev.depth > 0. {
+            return None;
+        }
+        Some(Crossing {
+            banks,
+            span_m,
+            depth_m,
+            slope,
+            deck_grade: (prev.elevation - start).abs() * radius / span_m,
+            speed_m_s: info.speed_m_s,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Body, World};
+    #[test]
+    fn features_and_clearances() {
+        let world = World::default();
+        let s = world.sampler(Body::Planet);
+        let map = s.channels.as_ref().unwrap().get().unwrap();
+        let deltas = s.branches().iter().filter(|b| b.delta).count();
+        let links = s.lakes().iter().filter(|l| l.downstream.is_some()).count();
+        let falls = map.segments.iter().filter(|s| s.grade() > 2.).count();
+        let rapids = map
+            .segments
+            .iter()
+            .filter(|s| (0.13..2.).contains(&s.grade()))
+            .count();
+        eprintln!(
+            "deltas {deltas} braids {} lake links {links} falls {falls} rapids {rapids}",
+            s.branches().len() - deltas
+        );
+        assert!(deltas > 0 && deltas < s.branches().len() && links > 0 && falls > 0 && rapids > 0);
+        for (i, lake) in s.lakes().iter().enumerate() {
+            assert_eq!(s.water_at(lake.center).kind, WaterKind::Lake(i));
+            if let Some(j) = lake.downstream {
+                assert!(j < i && s.lakes()[j].level <= lake.level);
+            }
+        }
+        for (i, b) in s.branches().iter().enumerate() {
+            let path = s.branch_path(i).collect::<Vec<_>>();
+            let main = s.river_path(b.reach).collect::<Vec<_>>();
+            assert_eq!(path[0].direction, main[0].direction);
+            if b.delta {
+                assert_eq!(path[crate::branches::BRANCH_STEPS].level, 0.);
+            } else {
+                assert_eq!(
+                    path[crate::branches::BRANCH_STEPS].direction,
+                    main[STEPS].direction
+                );
+            }
+            assert!(path.windows(2).all(|w| w[0].level >= w[1].level));
+        }
+        assert_eq!(s.branch_path(usize::MAX).count(), 0);
+        let branches = s
+            .branches()
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| {
+                let p = s
+                    .branch_path(*i)
+                    .nth(crate::branches::BRANCH_STEPS / 2)
+                    .unwrap();
+                s.water_at(p.direction).kind == WaterKind::Branch(*i)
+            })
+            .count();
+        assert!(branches > s.branches().len() / 2);
+        let (dir, c) = map
+            .segments
+            .iter()
+            .find_map(|seg| {
+                let p = Dir3::new(seg.a.point + seg.b.point).ok()?;
+                Some((p, s.crossing(p)?))
+            })
+            .unwrap();
+        assert!(c.bridge(c.span_m, c.deck_grade) && !c.bridge(c.span_m / 2., 1.));
+        assert!(c.ford(c.depth_m, c.slope, c.speed_m_s) && !c.ford(0., 1., 5.));
+        assert!(s.navigable(dir, 0., 0.) && !s.navigable(dir, 1., 5000.));
+        assert_eq!(world.sampler(Body::Moon).water_at(dir).kind, WaterKind::Dry);
+    }
+}

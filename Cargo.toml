@@ -5,7 +5,7 @@ resolver = "3"
 
 [package]
 name = "bevy-planet-engine"
-version = "0.1.1"
+version = "0.1.2"
 edition = "2024"
 rust-version = "1.97.1"
 description = "Procedural planets, moons, stars and terrain with dynamic weather and oceans for Bevy"
@@ -21,6 +21,8 @@ bevy = { version = "0.20.1", default-features = false, features = [
     "std", "bevy_pbr", "bevy_sprite_render"
 ] }
 hexasphere = "19"
+serde = { version = "1", features = ["derive"] }
+rmp-serde = "1.3"
 
 [dev-dependencies]
 bevy = { version = "0.20.1", default-features = false, features = [

@@ -116,7 +116,7 @@ fn shot(index: u32, phase: f32) -> Transform {
         // Traverse the limb above the highest ice clouds.
         1 => skim(
             Vec3::ZERO,
-            1.146 - 0.042 * t,
+            Planet::default().atmosphere().outer_radius + 0.076 - 0.042 * t,
             -1.47 + 0.41 * t,
             -0.12,
             52. + 7. * t,
@@ -150,11 +150,23 @@ fn shot(index: u32, phase: f32) -> Transform {
             Transform::from_translation(eye).looking_at(Vec3::ZERO, (eye - MOON).normalize())
         }
         // The gap between fair-weather cumulus and the middle layer.
-        6 => skim(Vec3::ZERO, 1.0425, -0.61 + 0.19 * t, -0.275, 61. + 17. * t),
+        6 => skim(
+            Vec3::ZERO,
+            1. + Planet::default().atmosphere().height_radii * (42.5 / 70.),
+            -0.61 + 0.19 * t,
+            -0.275,
+            61. + 17. * t,
+        ),
         7 => storm_pass(t, seconds),
         // A separate world under a different atmosphere.
         8 => orbit(ALIEN, 4.1 - 0.83 * t, -1.55 + 0.69 * t, 0.24 - 0.39 * t),
-        9 => skim(ALIEN, 1.135, -0.84 - 0.31 * t, -0.11, 56. + 7. * t),
+        9 => skim(
+            ALIEN,
+            Preset::Fungal.world(42).atmosphere().outer_radius + 0.065,
+            -0.84 - 0.31 * t,
+            -0.11,
+            56. + 7. * t,
+        ),
         // Sunrise across the dark limb.
         10 => {
             let ray = SUN.normalize();
@@ -239,7 +251,7 @@ mod tests {
             let camera = shot(SHOTS - 1, frame as f32 / 100.);
             let mut discs = Vec::new();
             for (center, radius) in [
-                (Vec3::ZERO, 1.07),
+                (Vec3::ZERO, Planet::default().atmosphere().outer_radius),
                 (SUN, SOLAR_RADIUS * 1.55),
                 (MOON, LUNAR_RADIUS * 1.15),
             ] {

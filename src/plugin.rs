@@ -15,7 +15,8 @@ use bevy::{camera::visibility::RenderLayers, prelude::*, transform::TransformSys
 /// layers to the meshes it generates, leaving your own children alone.
 ///
 /// The nearest sun lights the planet. If there are no suns, the renderer
-/// uses [`SkySettings::light_direction`]. Other meshes still need Bevy lights.
+/// uses [`SkySettings::light_direction`]. Use [`crate::PropPalette`] to share
+/// the planetary lighting with opaque props. Standard materials need Bevy lights.
 pub struct PlanetPlugin;
 
 /// A starry backdrop on a sphere with a radius of 500 scene units.
@@ -23,6 +24,53 @@ pub struct PlanetPlugin;
 #[derive(Component)]
 #[require(Transform, Visibility)]
 pub struct Starfield;
+
+/// Cursor light shared by the planets rendered by [`PlanetPlugin`].
+///
+/// Update this resource in `Update`. All views use the same physical target
+/// coordinates. Set the cursor to `None` when the pointer leaves the window.
+///
+/// ```
+/// use bevy::{prelude::*, window::PrimaryWindow};
+/// use bevy_planet_engine::SurfaceLight;
+///
+/// fn follow_cursor(window: Single<&Window, With<PrimaryWindow>>, mut light: ResMut<SurfaceLight>) {
+///     light.cursor = window.physical_cursor_position();
+/// }
+/// ```
+#[derive(Resource, Clone, Copy, Debug, PartialEq)]
+pub struct SurfaceLight {
+    /// Physical pixels from the top left of the render target. Defaults to off.
+    pub cursor: Option<Vec2>,
+    /// Radius as a fraction of viewport height.
+    pub screen_radius: f32,
+    /// Maximum radius in planet radii, estimated from the local pixel footprint.
+    pub max_ground_radius: f32,
+    /// Intensity relative to direct sunlight. Daylight suppresses the beam.
+    pub brightness: f32,
+}
+
+impl Default for SurfaceLight {
+    fn default() -> Self {
+        Self {
+            cursor: None,
+            screen_radius: 0.1,
+            max_ground_radius: 0.15,
+            brightness: 0.55,
+        }
+    }
+}
+
+/// Quality of cloud rendering when [`SkySettings::clouds`] is enabled.
+#[derive(Resource, Default, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CloudQuality {
+    /// Volumetric clouds with self-shadowing.
+    #[default]
+    Full,
+    /// Fewer samples and approximate lighting for orbital views. Thin layers
+    /// can look grainy, especially at grazing angles.
+    Fast,
+}
 
 /// Shared illumination fallback and clock used by spherical bodies.
 #[derive(Resource)]
@@ -62,12 +110,15 @@ pub(crate) struct Parts(Vec<Entity>, CelestialBody);
 impl Plugin for PlanetPlugin {
     fn build(&self, app: &mut App) {
         crate::material::register_surface_shader(app);
+        crate::presentation::register(app);
         app.add_plugins((
             MaterialPlugin::<Surface>::default(),
             crate::TerrainLodPlugin,
             crate::RiverPlugin,
         ))
         .init_resource::<SkySettings>()
+        .init_resource::<SurfaceLight>()
+        .init_resource::<CloudQuality>()
         .add_systems(PreStartup, prepare)
         .add_systems(
             Update,
@@ -166,6 +217,7 @@ fn build_visuals(
     mut commands: Commands,
     shared: Res<Materials>,
     bodies: Query<(Entity, &CelestialBody, Option<&Parts>), Changed<CelestialBody>>,
+    mut cached: Query<&mut crate::PlanetBake>,
     mut images: ResMut<Assets<Image>>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<Surface>>,
@@ -173,10 +225,16 @@ fn build_visuals(
     for (id, body, previous) in &bodies {
         if let Some(parts) = previous {
             if let (BodyKind::Planet(a), BodyKind::Planet(b)) = (parts.1.kind, body.kind)
-                && a.same_landscape(&b)
+                && a.same_surface(&b)
                 && parts.1.radius == body.radius
                 && parts.1.subdivisions == body.subdivisions
             {
+                // Only resize the existing air child on weather/physics edits.
+                commands
+                    .entity(parts.0[1])
+                    .insert(Transform::from_scale(Vec3::splat(
+                        body.radius * b.atmosphere().outer_radius,
+                    )));
                 continue;
             }
             for &child in &parts.0 {
@@ -209,10 +267,19 @@ fn build_visuals(
         };
         match body.kind {
             BodyKind::Planet(world) => {
-                let mesh = world.mesh(Body::Planet, body.subdivisions);
+                let mesh = cached
+                    .get_mut(id)
+                    .ok()
+                    .and_then(|mut bake| bake.take_mesh(&world, body.subdivisions))
+                    .unwrap_or_else(|| world.mesh(Body::Planet, body.subdivisions));
                 let relief = images.add(crate::material::cloud_relief(&mesh));
                 add(0., meshes.add(mesh), 1., Some(relief.clone()));
-                add(2., shared.shell.clone(), 1.07, Some(relief));
+                add(
+                    2.,
+                    shared.shell.clone(),
+                    world.atmosphere().outer_radius,
+                    Some(relief),
+                );
             }
             BodyKind::Moon(world) => add(
                 1.0,
@@ -231,6 +298,8 @@ fn build_visuals(
 
 pub(crate) fn illuminate(
     time: Res<Time>,
+    light: Res<SurfaceLight>,
+    quality: Res<CloudQuality>,
     mut settings: ResMut<SkySettings>,
     bodies: Query<(&CelestialBody, &GlobalTransform, &Parts)>,
     handles: Query<&MeshMaterial3d<Surface>>,
@@ -239,6 +308,11 @@ pub(crate) fn illuminate(
     if settings.animate {
         settings.seconds += time.delta_secs();
     }
+    let cloud_mode = match (settings.clouds, *quality) {
+        (false, _) => 0.,
+        (true, CloudQuality::Full) => 1.,
+        (true, CloudQuality::Fast) => 2.,
+    };
     let suns: Vec<_> = bodies
         .iter()
         .filter_map(|(b, t, _)| matches!(b.kind, BodyKind::Sun(_)).then_some(t.translation()))
@@ -256,9 +330,7 @@ pub(crate) fn illuminate(
             .unwrap_or(settings.light_direction);
         let (seed, clouds, temperature, activity) = match body.kind {
             BodyKind::Sun(star) => (star.seed, 0.0, star.kelvin, star.activity),
-            BodyKind::Planet(w) | BodyKind::Moon(w) => {
-                (w.seed, settings.clouds as u8 as f32, 0.0, 0.0)
-            }
+            BodyKind::Planet(w) | BodyKind::Moon(w) => (w.seed, cloud_mode, 0.0, 0.0),
         };
         let mut ocean = crate::Ocean::default();
         if let BodyKind::Planet(w) = body.kind {
@@ -289,6 +361,7 @@ pub(crate) fn illuminate(
             s.inverse_rotation = Vec4::from_array(inverse.to_array());
             if let BodyKind::Planet(world) | BodyKind::Moon(world) = body.kind {
                 s.climate = world.profile.into();
+                s.climate.set_light(*light);
                 s.forecast = world.weather(settings.seconds);
             }
             s.weather = Vec4::new(
@@ -304,6 +377,38 @@ pub(crate) fn illuminate(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn live_height_edits_keep_the_terrain_and_resize_the_air_child() {
+        let mut app = App::new();
+        app.insert_resource(Materials {
+            detail: default(),
+            volume: default(),
+            empty: default(),
+            sphere: default(),
+            shell: default(),
+        })
+        .init_resource::<Assets<Image>>()
+        .init_resource::<Assets<Mesh>>()
+        .init_resource::<Assets<Surface>>()
+        .add_systems(Update, build_visuals);
+        let mut recipe = crate::World::default();
+        recipe.profile.water.runoff = 0.;
+        let body = |world| CelestialBody::new(BodyKind::Planet(world), 2., 1.).with_resolution(8);
+        let root = app.world_mut().spawn(body(recipe)).id();
+        app.update();
+        let ids = app.world().get::<Parts>(root).unwrap().0.clone();
+        for height_m in [12000., 0., 3000.] {
+            recipe.profile.atmosphere_height = crate::AtmosphereHeight::Explicit { height_m };
+            app.world_mut().entity_mut(root).insert(body(recipe));
+            app.update();
+            assert_eq!(app.world().get::<Parts>(root).unwrap().0, ids);
+            assert_eq!(
+                app.world().get::<Transform>(ids[1]).unwrap().scale,
+                Vec3::splat(2. * recipe.atmosphere().outer_radius)
+            );
+        }
+    }
 
     #[test]
     fn render_layers_follow_the_root_only_on_generated_parts() {

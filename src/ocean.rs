@@ -6,10 +6,6 @@ use std::f32::consts::TAU;
 /// Physical ocean parameters, independent of the rendered radius.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct WaterSettings {
-    /// Mean radius in meters for wavelengths and hydrology.
-    pub radius_m: f32,
-    /// Surface gravity in meters per second squared.
-    pub gravity_m_s2: f32,
     /// Fully developed sea at this wind speed when the weather wind multiplier is 1.
     pub wind_m_s: f32,
     /// Gain on the equilibrium tide.
@@ -20,8 +16,6 @@ pub struct WaterSettings {
 impl Default for WaterSettings {
     fn default() -> Self {
         Self {
-            radius_m: 100_000.,
-            gravity_m_s2: 9.81,
             wind_m_s: 10.,
             tides: 1.,
             runoff: 1.,
@@ -83,12 +77,12 @@ impl World {
     /// A deterministic logarithmic quadrature of the Pierson–Moskowitz spectrum.
     pub fn ocean(&self, seconds: f32) -> Ocean {
         let water = self.profile.water;
-        let gravity = water.gravity_m_s2.clamp(0.5, 40.);
+        let gravity = self.profile.physics.gravity();
         let wind = self.profile.weather.wind.clamp(-2., 2.);
         let speed = (water.wind_m_s * wind.abs()).clamp(0., 32.);
         let mut result = Ocean {
             scale: Vec4::new(
-                water.radius_m.clamp(20_000., 20_000_000.),
+                self.profile.physics.radius(),
                 water.tides.clamp(0., 5.),
                 water.runoff.clamp(0., 3.),
                 gravity,
@@ -173,7 +167,8 @@ mod tests {
     use super::*;
     #[test]
     fn waves_have_physical_periods_and_speeds() {
-        let w = World::default();
+        let mut w = World::default();
+        w.profile.physics.gravity_m_s2 = Some(9.81);
         let sea = w.ocean(0.);
         for (a, b) in sea.axes.iter().zip(sea.waves) {
             assert!((a.w * 9.81 - b.z * b.z).abs() < 1e-5);
@@ -184,7 +179,7 @@ mod tests {
         let v = (w.ocean(dt).sample(p).wave_m - w.ocean(-dt).sample(p).wave_m) / (2. * dt);
         assert!((v - s.vertical_speed_m_s).abs() < 0.015);
         let mut bigger = w;
-        bigger.profile.water.radius_m *= 2.;
+        bigger.profile.physics.radius_m *= 2.;
         assert_eq!(sea.waves, bigger.ocean(0.).waves);
         bigger.profile.weather.wind = 0.;
         assert_eq!(bigger.ocean(5.).sample(p).wave_m, 0.);

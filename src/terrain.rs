@@ -211,12 +211,18 @@ fn planet(p: Vec3, world: &World, plates: &[Vec3]) -> Vec2 {
 
 /// Cached spherical regions or crater bins for repeated local-space queries.
 pub struct SurfaceSampler {
-    world: World,
+    pub(crate) world: World,
     plates: Vec<Vec3>,
     moon: Option<Moon>,
+    pub(crate) channels: Option<std::sync::Arc<crate::channels::Bake>>,
 }
 impl SurfaceSampler {
-    pub(crate) fn sample(&self, p: Vec3) -> Vec2 {
+    /// Raw moisture noise before climate adjustments. Moons have no moisture channel.
+    pub fn moisture(&self, direction: Dir3) -> Option<f32> {
+        self.moon.is_none().then(|| self.raw(*direction).y)
+    }
+
+    pub(crate) fn raw(&self, p: Vec3) -> Vec2 {
         let mut result = match &self.moon {
             Some(m) => m.sample(p),
             None => planet(p, &self.world, &self.plates),
@@ -249,6 +255,105 @@ impl SurfaceSampler {
         result
     }
 
+    fn bed(&self, p: Vec3, h: f32) -> (f32, f32) {
+        if let Some(bake) = &self.channels {
+            bake.get().unwrap().carve(p, h)
+        } else {
+            (
+                h,
+                if self.moon.is_some() {
+                    0.
+                } else {
+                    (-h).max(0.)
+                },
+            )
+        }
+    }
+
+    pub(crate) fn sample(&self, p: Vec3) -> Vec2 {
+        let mut data = self.raw(p);
+        if data.x > 0. && self.channels.is_some() {
+            // Both the base mesh and LOD vertices sit on the bed. The
+            // separate ribbon occupies the waterline returned by site().
+            data.x = self.bed(p, data.x).0;
+        }
+        data
+    }
+
+    /// Conservative overlap with a baked river or lake, including channels
+    /// narrower than the distance between probe samples. Supply a footprint
+    /// radius in nominal radii. Ocean depth is checked separately with [`Self::site`].
+    pub fn overlaps_river(&self, direction: Dir3, radius: f32) -> bool {
+        self.channels.as_ref().is_some_and(|bake| {
+            bake.get()
+                .unwrap()
+                .intersects_footprint(*direction, radius.max(0.))
+        })
+    }
+
+    /// Standing water retained by river-fed basins, in downstream-first order.
+    pub fn lakes(&self) -> &[crate::Lake] {
+        self.channels
+            .as_ref()
+            .map_or(&[], |b| &b.get().unwrap().lakes)
+    }
+
+    /// Static upstream drainage and discharge used to generate this surface.
+    pub fn rivers(&self) -> Option<&crate::RiverNetwork> {
+        self.channels.as_ref().map(|c| &c.get().unwrap().network)
+    }
+
+    /// Follow a baked centerline in downstream order, including both endpoints.
+    /// The index is into [`Self::rivers`]' reach list. Invalid indices and
+    /// bodies without rivers produce an empty iterator. Unlike the coarse
+    /// drainage graph, this path includes bends, tapered sources and banks.
+    pub fn river_path(
+        &self,
+        reach: usize,
+    ) -> impl Iterator<Item = crate::rivers::RiverSection> + '_ {
+        self.path(
+            self.rivers()
+                .filter(|net| reach < net.reaches().len())
+                .map(|_| reach),
+        )
+    }
+
+    /// Follow a secondary channel from the split to the sea or rejoin.
+    pub fn branch_path(
+        &self,
+        index: usize,
+    ) -> impl Iterator<Item = crate::rivers::RiverSection> + '_ {
+        self.path(
+            self.rivers()
+                .filter(|_| index < self.branches().len())
+                .map(|net| net.reaches().len() + index),
+        )
+    }
+
+    fn path(
+        &self,
+        channel: Option<usize>,
+    ) -> impl Iterator<Item = crate::rivers::RiverSection> + '_ {
+        let chain = self
+            .channels
+            .as_ref()
+            .and_then(|bake| bake.get()?.path(channel?));
+        let radius = self.world.profile.physics.radius();
+        chain
+            .into_iter()
+            .flat_map(|s| {
+                s.iter()
+                    .rev()
+                    .map(|seg| seg.a)
+                    .chain(std::iter::once(s[0].b))
+            })
+            .map(move |s| crate::rivers::RiverSection {
+                direction: Dir3::new_unchecked(s.point),
+                level: s.level,
+                width_m: 2. * radius * s.width,
+            })
+    }
+
     /// Visible surface radius in units of the body's mean radius, including water.
     pub fn radius(&self, direction: Dir3) -> f32 {
         self.site(direction).radius()
@@ -257,23 +362,27 @@ impl SurfaceSampler {
     /// Measure elevation and mean water depth at a point on the body. Moving
     /// the camera or advancing the waves leaves this sample unchanged.
     pub fn site(&self, direction: Dir3) -> crate::SurfaceSite {
-        let elevation = self.sample(*direction).x;
+        let (elevation, depth) = self.bed(*direction, self.raw(*direction).x);
         crate::SurfaceSite {
             direction,
             elevation,
-            depth: if self.moon.is_some() {
-                0.
-            } else {
-                (-elevation).max(0.)
-            },
+            depth,
         }
     }
 }
 
 impl World {
-    /// Precompute plate sites or crater bins once per body for repeated CPU queries.
+    /// Bake and share river corridors on wet planets. Reuse for repeated queries.
     pub fn sampler(&self, body: Body) -> SurfaceSampler {
+        let mut sampler = self.raw_sampler(body);
+        if body == Body::Planet && self.profile.water.runoff > 0. {
+            sampler.channels = Some(crate::channels::shared(*self));
+        }
+        sampler
+    }
+    pub(crate) fn raw_sampler(&self, body: Body) -> SurfaceSampler {
         SurfaceSampler {
+            channels: None,
             world: *self,
             plates: sites(self.seed, 24),
             moon: (body == Body::Moon).then(|| Moon::new(self.seed ^ 0x5899, self.impacts)),
@@ -282,9 +391,27 @@ impl World {
     /// Generate a closed unit-radius mesh. UV0 stores signed elevation and
     /// moisture (planet) or albedo (moon). Ocean depth survives sea clipping.
     pub fn mesh(&self, body: Body, subdivisions: u16) -> Mesh {
+        self.sampler(body).mesh(subdivisions)
+    }
+}
+
+impl SurfaceSampler {
+    /// Build ocean-clipped terrain with exposed riverbeds. The river plugin draws the water.
+    pub fn mesh(&self, subdivisions: u16) -> Mesh {
+        self.build_mesh(subdivisions, false)
+    }
+
+    /// Generate terrain for collision, including the riverbed and ocean floor.
+    /// Resolution is fixed. For channels smaller than the triangle spacing,
+    /// query [`Self::site`] directly at the desired position.
+    pub fn bed_mesh(&self, subdivisions: u16) -> Mesh {
+        self.build_mesh(subdivisions, true)
+    }
+
+    fn build_mesh(&self, subdivisions: u16, bed: bool) -> Mesh {
         let grid = IcoSphere::new(subdivisions as usize, |_| ());
         let points = grid.raw_points();
-        let sampler = self.sampler(body);
+
         let mut data = vec![[0.0; 2]; points.len()];
         let workers = std::thread::available_parallelism()
             .map_or(1, usize::from)
@@ -292,10 +419,18 @@ impl World {
         let size = points.len().div_ceil(workers).max(1024);
         std::thread::scope(|scope| {
             for (samples, dirs) in data.chunks_mut(size).zip(points.chunks(size)) {
-                let sampler = &sampler;
+                let sampler = self;
                 scope.spawn(move || {
                     for (out, &dir) in samples.iter_mut().zip(dirs) {
-                        *out = sampler.sample(Vec3::from(dir)).to_array();
+                        let p = Vec3::from(dir);
+                        let data = if bed {
+                            let mut data = sampler.raw(p);
+                            data.x = sampler.bed(p, data.x).0;
+                            data
+                        } else {
+                            sampler.sample(p)
+                        };
+                        *out = data.to_array();
                     }
                 });
             }
@@ -304,7 +439,11 @@ impl World {
             .iter()
             .zip(&data)
             .map(|(&p, &[h, _])| {
-                let height = if body == Body::Planet { h.max(0.0) } else { h };
+                let height = if !bed && self.moon.is_none() {
+                    h.max(0.)
+                } else {
+                    h
+                };
                 (p * (1.0 + height)).into()
             })
             .collect();
@@ -331,7 +470,7 @@ mod tests {
     #[test]
     fn terrain_types_are_distinct_and_material_edits_preserve_relief() {
         let sample = |world: World| {
-            let s = world.sampler(Body::Planet);
+            let s = world.raw_sampler(Body::Planet);
             sites(120, 260)
                 .into_iter()
                 .map(|p| s.sample(p))
@@ -351,6 +490,7 @@ mod tests {
             tinted.profile.temperature = 0.14;
             tinted.profile.moisture = -0.2;
             assert!(w.same_landscape(&tinted));
+            assert!(!w.same_surface(&tinted));
             assert_eq!(values, sample(tinted));
             tinted.profile.frequency += 0.2;
             assert!(!w.same_landscape(&tinted));

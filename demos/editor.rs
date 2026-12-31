@@ -1,6 +1,6 @@
 //! Shared planet controls for the viewer and Orbit Workshop.
 use bevy::{prelude::*, ui::UiGlobalTransform};
-use bevy_planet_engine::{LodSettings, Preset, World};
+use bevy_planet_engine::{AtmosphereHeight, LodSettings, Preset, World};
 
 const WIDTH: f32 = 306.;
 const MINT: Color = Color::srgb(0.43, 0.91, 0.79);
@@ -45,6 +45,8 @@ pub enum Setting {
     Speed,
     Haze,
     Radius,
+    AirMode,
+    AirHeight,
     WaveWind,
     Tides,
     Runoff,
@@ -60,6 +62,7 @@ pub enum Choice {
 
 impl Choice {
     pub fn change(self, w: &mut World, lod: &mut LodSettings, seconds: f32) {
+        let height = w.atmosphere().height_m;
         let p = &mut w.profile;
         match self {
             Self::Close => {}
@@ -98,6 +101,20 @@ impl Choice {
                             .set_rates(seconds, p.weather.speed + 0.25 * d, p.weather.wind)
                     }
                     Storms => p.weather.storms = (p.weather.storms + 0.1 * d).clamp(0., 2.),
+                    AirMode => {
+                        p.atmosphere_height = match p.atmosphere_height {
+                            AtmosphereHeight::Automatic => {
+                                AtmosphereHeight::Explicit { height_m: height }
+                            }
+                            AtmosphereHeight::Explicit { .. } => AtmosphereHeight::Automatic,
+                        }
+                    }
+                    AirHeight => {
+                        let increment = if height > 20_000. { 5000. } else { 1000. };
+                        p.atmosphere_height = AtmosphereHeight::Explicit {
+                            height_m: (height.round() + d * increment).max(0.),
+                        };
+                    }
                     Radius => {
                         let scales = [
                             20_000.,
@@ -111,8 +128,8 @@ impl Choice {
                             10_000_000.,
                             20_000_000.,
                         ];
-                        let radius = p.water.radius_m;
-                        p.water.radius_m = if step > 0 {
+                        let radius = p.physics.radius_m;
+                        p.physics.radius_m = if step > 0 {
                             scales.into_iter().find(|r| *r > radius)
                         } else {
                             scales.into_iter().rev().find(|r| *r < radius)
@@ -149,7 +166,13 @@ impl Setting {
             Self::Wind => format!("{:+.2}", p.weather.wind),
             Self::Speed => format!("{:.2}x", p.weather.speed),
             Self::Storms => format!("{:.1}", p.weather.storms),
-            Self::Radius => format!("{:.0} km", p.water.radius_m / 1000.),
+            Self::AirMode => match p.atmosphere_height {
+                AtmosphereHeight::Automatic => "Automatic",
+                AtmosphereHeight::Explicit { .. } => "Explicit",
+            }
+            .into(),
+            Self::AirHeight => format!("{:.0} m", w.atmosphere().height_m),
+            Self::Radius => format!("{:.0} km", p.physics.radius_m / 1000.),
             Self::WaveWind => format!("{:.0} m/s", p.water.wind_m_s),
             Self::Tides => format!("{:.1}x", p.water.tides),
             Self::Runoff => format!("{:.2}x", p.water.runoff),
@@ -222,7 +245,7 @@ pub fn setup(mut c: Commands) {
                 padding: UiRect::all(px(16)),
                 display: Display::None,
                 flex_direction: FlexDirection::Column,
-                row_gap: px(4),
+                row_gap: px(2),
                 border_radius: BorderRadius::all(px(12)),
                 ..default()
             },
@@ -243,6 +266,7 @@ pub fn setup(mut c: Commands) {
         (
             "SURFACE",
             &[
+                ("World radius", Radius),
                 ("Terrain", Terrain),
                 ("Sea level", Sea),
                 ("Relief", Relief),
@@ -258,7 +282,15 @@ pub fn setup(mut c: Commands) {
                 ("Moisture", Moisture),
             ][..],
         ),
-        ("ATMOSPHERE", &[("Density", Density), ("Haze", Haze)][..]),
+        (
+            "ATMOSPHERE",
+            &[
+                ("Mode", AirMode),
+                ("Height", AirHeight),
+                ("Density", Density),
+                ("Haze", Haze),
+            ][..],
+        ),
         (
             "WEATHER",
             &[
@@ -270,12 +302,7 @@ pub fn setup(mut c: Commands) {
         ),
         (
             "WATER",
-            &[
-                ("World radius", Radius),
-                ("Sea wind", WaveWind),
-                ("Tides", Tides),
-                ("Runoff", Runoff),
-            ][..],
+            &[("Sea wind", WaveWind), ("Tides", Tides), ("Runoff", Runoff)][..],
         ),
         ("DETAIL", &[("Geometry", Levels)][..]),
     ] {
@@ -364,4 +391,22 @@ pub fn update<W: Editable>(
     } else {
         Display::None
     };
+}
+
+#[cfg(test)]
+mod atmosphere_tests {
+    use super::*;
+
+    #[test]
+    fn editing_height_overrides_auto_and_mode_restores_it() {
+        let mut world = World::default();
+        let mut lod = LodSettings::default();
+        let height = world.atmosphere().height_m;
+        Choice::Adjust(Setting::AirHeight, 1).change(&mut world, &mut lod, 0.);
+        assert!(world.atmosphere().height_m > height);
+        assert_eq!(Setting::AirMode.value(world, &lod), "Explicit");
+        Choice::Adjust(Setting::AirMode, -1).change(&mut world, &mut lod, 0.);
+        assert_eq!(world.atmosphere().height_m, height);
+        assert_eq!(Setting::AirMode.value(world, &lod), "Automatic");
+    }
 }

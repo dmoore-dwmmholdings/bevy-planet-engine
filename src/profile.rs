@@ -85,7 +85,11 @@ pub struct Profile {
     pub clouds: f32,
     /// Wind, storm intensity, haze and the density of each cloud layer.
     pub weather: crate::WeatherSettings,
-    /// Physical scale, surface gravity, sea wind, tides and river runoff.
+    /// Physical dimensions and optional surface gravity override.
+    pub physics: crate::PlanetPhysics,
+    /// Automatic unless explicitly set in meters.
+    pub atmosphere_height: crate::AtmosphereHeight,
+    /// Sea wind, tides and river runoff.
     pub water: crate::WaterSettings,
     /// Strength of fine surface features such as sand ripples and ice cracks.
     pub roughness: f32,
@@ -102,6 +106,8 @@ impl Default for Profile {
             sky: 0x5eafff,
             density: 1.0,
             clouds: 1.0,
+            physics: Default::default(),
+            atmosphere_height: Default::default(),
             weather: Default::default(),
             water: Default::default(),
             roughness: 1.0,
@@ -171,6 +177,8 @@ impl Preset {
                 sky,
                 density,
                 clouds,
+                physics: Default::default(),
+                atmosphere_height: Default::default(),
                 water: crate::WaterSettings {
                     runoff: match self {
                         Self::Desert => 0.12,
@@ -202,7 +210,16 @@ impl Preset {
 }
 
 impl World {
-    /// Material-only edits can retain the current mesh and its LOD cache.
+    /// Whether the spherical surface, including its river corridors, can be reused.
+    pub fn same_surface(&self, other: &Self) -> bool {
+        self.same_landscape(other)
+            && self.profile.moisture == other.profile.moisture
+            && self.profile.water.runoff == other.profile.water.runoff
+            && self.profile.physics.radius_m == other.profile.physics.radius_m
+    }
+
+    /// Compare the underlying terrain before river carving. For spherical
+    /// meshes and their LOD caches use [`Self::same_surface`].
     pub fn same_landscape(&self, other: &Self) -> bool {
         let key = |w: &Self| {
             (

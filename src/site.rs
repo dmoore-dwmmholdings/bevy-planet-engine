@@ -23,7 +23,7 @@ pub struct SurfaceSite {
     pub direction: Dir3,
     /// Signed bed elevation. Negative values on a moon are dry depressions.
     pub elevation: f32,
-    /// Depth below mean water level, zero on dry ground and moons.
+    /// Depth below the local river or lake surface, or mean sea level. Zero on dry ground and moons.
     pub depth: f32,
 }
 
@@ -140,13 +140,20 @@ mod tests {
     fn submerged_bed_and_dry_craters_are_distinct() {
         let planet = CelestialBody::planet(42, 1., 1.).sampler().unwrap();
         let moon = CelestialBody::moon(42, 1., 1.).sampler().unwrap();
+        let raw = crate::World::default().raw_sampler(Body::Planet);
         let mut found = [false; 3];
         for i in 0..256 {
             let a = i as f32 * 0.11;
             let dir = Dir3::new(Vec3::new(a.cos(), (a * 3.).sin(), a.sin())).unwrap();
             let land = planet.site(dir);
             let crater = moon.site(dir);
-            assert_eq!(land.radius(), 1. + land.elevation.max(0.));
+            assert!(land.radius() >= 1. && land.depth >= 0.);
+            let h = raw.sample(*dir).x;
+            if h < 0. {
+                assert_eq!(land.elevation, h);
+                assert_eq!(land.depth, -h);
+                assert_eq!(land.radius(), 1.);
+            }
             assert_eq!(crater.depth, 0.);
             assert_eq!(crater.radius(), 1. + crater.elevation);
             found[0] |= land.depth > 0.;

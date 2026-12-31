@@ -27,7 +27,7 @@ Press **Space** to pause or resume, or use **←** and **→** to change shots. 
 
 The [cinematic stage](../demos/cinematic/src/main.rs) puts the Moon about 21 planet radii from the planet's center and the Sun about 100 radii away. The Moon's radius is 0.273 and the Sun's is 4.6 in those units. This compressed scale keeps all three discs readable in a 42° vertical field of view. The wide shot is framed for the default 1440 × 900 window. The sandbox has its own positions and sizes.
 
-Compare the coast, the flight between layers and the storm. The coast camera flies at 0.012 planet radii above sea level, beneath ordinary cloud bases at 0.024–0.027. At 60 seconds the camera is at 0.0425, just above fair-weather cumulus. Storm towers can rise through that gap. The [weather notes](weather.md#planetary-cloud-layers) cover altitudes, wind and independent layer controls.
+Compare the coast, the flight between layers and the storm. The coast camera flies at 0.012 planet radii above sea level, beneath the default cloud base. At 60 seconds the camera flies at 42.5/70 of the resolved atmosphere height, just above fair-weather cumulus. Storm towers can rise through that gap. The [weather notes](weather.md#planetary-cloud-layers) cover altitudes, wind and independent layer controls.
 
 ## Seek and capture
 

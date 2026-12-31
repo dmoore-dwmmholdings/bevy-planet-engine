@@ -1,5 +1,5 @@
 //! Continuous local refinement of the original closed terrain mesh.
-use crate::{Body, SurfaceSampler, World};
+use crate::{Body, GroundIndex, SurfaceSampler, World, material::Surface};
 use bevy::{
     asset::RenderAssetUsages,
     camera::visibility::RenderLayers,
@@ -35,6 +35,7 @@ impl Default for LodSettings {
 
 #[derive(Clone, Copy)]
 struct Focus {
+    density: f32,
     dir: Vec3,
     altitude: f32,
     settings: LodSettings,
@@ -43,13 +44,44 @@ struct Focus {
 impl Focus {
     fn near(self, other: Self) -> bool {
         let tolerance = 0.26 * self.altitude.max(0.006);
-        self.settings == other.settings
+        self.density == other.density
+            && self.settings == other.settings
             && self.dir.distance_squared(other.dir) < tolerance * tolerance
             && (self.altitude - other.altitude).abs() < tolerance * 0.55
     }
 }
 
+/// PostUpdate set that publishes the displayed mesh and its ground index together.
+#[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct TerrainRefinement;
+
+// Reuse an outer mesh while the camera traverses the inner region.
+const TRAVEL: f32 = 0.14;
+#[derive(Clone, Copy)]
+pub(crate) struct CapBounds {
+    anchor: Vec3,
+    reach_squared: f32,
+}
+impl CapBounds {
+    pub(crate) fn contains(&self, [a, b, c]: [Vec3; 3]) -> bool {
+        (a + b + c).normalize().distance_squared(self.anchor) <= self.reach_squared
+    }
+}
+struct Region {
+    bounds: CapBounds,
+    inner: Source,
+}
+struct Refinement {
+    region: Option<Arc<Region>>,
+    outer: Option<Mesh>,
+    focus: Focus,
+    mesh: Mesh,
+    ground: Option<GroundIndex>,
+}
+
 /// One object-space camera target, one in-flight task, and a reusable base mesh.
+/// Large Surface meshes keep an outer shell and upload local detail on a
+/// child. Ground queries combine its triangle index with the unchanged shell.
 /// Recreate alongside Mesh3d when replacing the source geometry.
 #[derive(Component)]
 pub struct TerrainLod {
@@ -57,8 +89,13 @@ pub struct TerrainLod {
     world: World,
     body: Body,
     source: Option<Arc<Source>>,
+    region: Option<Arc<Region>>,
+    cap: Option<Handle<Mesh>>,
     shown: Option<Focus>,
-    task: Option<Task<(Focus, Mesh)>>,
+    task: Option<Task<Refinement>>,
+    contacts: bool,
+    base_ground: Option<Arc<GroundIndex>>,
+    refined_ground: Option<GroundIndex>,
     /// Number of vertices added to the currently displayed base mesh.
     pub extra_vertices: usize,
 }
@@ -70,10 +107,41 @@ impl TerrainLod {
             world,
             body,
             source: None,
+            region: None,
+            cap: None,
             shown: None,
             task: None,
+            contacts: false,
+            base_ground: None,
+            refined_ground: None,
             extra_vertices: 0,
         }
+    }
+    /// Enable ground queries on this terrain. Call once when the component is added.
+    /// The base index is built on the next refinement pass.
+    pub fn enable_ground_contacts(&mut self) {
+        self.contacts = true;
+    }
+
+    /// Index for the displayed mesh, if enabled and available.
+    pub fn ground(&self) -> Option<&GroundIndex> {
+        if self.shown.is_some() {
+            self.refined_ground.as_ref()
+        } else {
+            self.base_ground.as_deref()
+        }
+    }
+
+    pub(crate) fn base_mesh(&self) -> &Handle<Mesh> {
+        &self.base
+    }
+
+    pub(crate) fn water_ring(&self) -> f32 {
+        self.shown
+            .filter(|_| self.extra_vertices > 0)
+            .map_or(0., |f| {
+                outer_ring(self.source.as_ref().unwrap().pos.len()) * f.density
+            })
     }
     /// Whether a background refinement job is still running.
     pub fn pending(&self) -> bool {
@@ -84,25 +152,107 @@ impl TerrainLod {
 pub struct TerrainLodPlugin;
 impl Plugin for TerrainLodPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<LodSettings>()
-            .add_systems(PostUpdate, refine.after(TransformSystems::Propagate));
+        app.init_resource::<LodSettings>().add_systems(
+            PostUpdate,
+            (refine, sync_caps)
+                .chain()
+                .in_set(TerrainRefinement)
+                .after(TransformSystems::Propagate)
+                .before(bevy::camera::visibility::VisibilitySystems::CheckVisibility),
+        );
     }
 }
+#[derive(Component)]
+struct DetailCap;
+type CapParent = (
+    &'static TerrainLod,
+    &'static MeshMaterial3d<Surface>,
+    Option<&'static RenderLayers>,
+);
+type CapVisual = (
+    Entity,
+    &'static ChildOf,
+    &'static Mesh3d,
+    &'static MeshMaterial3d<Surface>,
+    Option<&'static RenderLayers>,
+);
+fn sync_caps(
+    mut commands: Commands,
+    parents: Query<CapParent>,
+    children: Query<CapVisual, With<DetailCap>>,
+) {
+    for (id, parent, mesh, material, layers) in &children {
+        let Some((desired, mat, mask)) = parents
+            .get(parent.parent())
+            .ok()
+            .and_then(|(lod, mat, mask)| Some((lod.cap.as_ref()?, mat, mask)))
+        else {
+            commands.entity(id).try_despawn();
+            continue;
+        };
+        if &mesh.0 != desired {
+            commands.entity(id).insert(Mesh3d(desired.clone()));
+        }
+        if mat.0 != material.0 {
+            commands.entity(id).insert(mat.clone());
+        }
+        if mask != layers {
+            if let Some(mask) = mask {
+                commands.entity(id).insert(mask.clone());
+            } else {
+                commands.entity(id).remove::<RenderLayers>();
+            }
+        }
+    }
+}
+
+type LodBody = (
+    Entity,
+    &'static GlobalTransform,
+    &'static InheritedVisibility,
+    &'static mut Mesh3d,
+    &'static mut TerrainLod,
+    Option<&'static RenderLayers>,
+    Option<&'static MeshMaterial3d<Surface>>,
+);
 fn refine(
+    mut commands: Commands,
     settings: Res<LodSettings>,
     mut meshes: ResMut<Assets<Mesh>>,
     cameras: Query<(&GlobalTransform, &Camera, Option<&RenderLayers>), DetailCamera>,
-    mut bodies: Query<(
-        &GlobalTransform,
-        &InheritedVisibility,
-        &mut Mesh3d,
-        &mut TerrainLod,
-        Option<&RenderLayers>,
-    )>,
+    mut bodies: Query<LodBody>,
 ) {
-    for (t, visible, mut mesh, mut lod, layers) in &mut bodies {
+    for (id, t, visible, mut mesh, mut lod, layers, material) in &mut bodies {
+        if lod.region.is_some() && material.is_none() {
+            lod.refined_ground = None;
+            lod.region = None;
+            lod.cap = None;
+            lod.task = None;
+            lod.shown = None;
+            mesh.0 = lod.base.clone();
+            lod.extra_vertices = 0;
+        }
+        if lod.contacts && lod.base_ground.is_none() {
+            let Some(base) = meshes.get(&lod.base) else {
+                continue;
+            };
+            let base = Arc::new(GroundIndex::build(base, lod.body));
+            lod.base_ground = Some(base.clone());
+            // A job started before opt-in cannot supply a matching index.
+            lod.task = None;
+            if lod.shown.is_some() {
+                lod.refined_ground = meshes.get(lod.cap.as_ref().unwrap_or(&mesh.0)).map(|m| {
+                    let local = GroundIndex::build(m, lod.body);
+                    if let Some(region) = &lod.region {
+                        local.with_shell(base, region.bounds)
+                    } else {
+                        local
+                    }
+                });
+            }
+        }
         let local_from_world = t.affine().inverse();
-        let local = cameras
+        let (local, camera) = cameras
             .iter()
             .filter(|(_, c, mask)| {
                 c.is_active
@@ -110,16 +260,24 @@ fn refine(
                         .unwrap_or_default()
                         .intersects(layers.unwrap_or_default())
             })
-            .map(|(camera, _, _)| local_from_world.transform_point3(camera.translation()))
-            .min_by(|a, b| a.length_squared().total_cmp(&b.length_squared()))
-            .unwrap_or(Vec3::splat(99.));
+            .map(|(camera, c, _)| {
+                (
+                    local_from_world.transform_point3(camera.translation()),
+                    Some(c),
+                )
+            })
+            .min_by(|a, b| a.0.length_squared().total_cmp(&b.0.length_squared()))
+            .unwrap_or((Vec3::splat(99.), None));
         if !visible.get() || settings.levels == 0 || local.length() > 1.58 {
             if lod.shown.take().is_some() {
                 mesh.0 = lod.base.clone();
+                lod.refined_ground = None;
             }
             lod.extra_vertices = 0;
             lod.task = None;
             lod.source = None;
+            lod.region = None;
+            lod.cap = None;
             continue;
         }
         if lod.source.is_none() {
@@ -132,33 +290,127 @@ fn refine(
         let Ok(direction) = Dir3::new(local) else {
             continue;
         };
+        // Perspective focal length in pixels controls the projected
+        // edge budget. Quantize small viewport changes to avoid churn.
+        let density = camera
+            .and_then(|c| {
+                let clip = c.clip_from_view();
+                let h = c.physical_viewport_size()?.y;
+                (h > 0 && clip.w_axis.w == 0.).then(|| screen_density(h, clip.y_axis.y))
+            })
+            .unwrap_or(1.);
         let focus = Focus {
+            density,
             dir: *direction,
             altitude: (local.length() - src.sampler.radius(direction)).max(0.001),
             settings: *settings,
         };
         if let Some(task) = &mut lod.task {
-            let Some((requested, result)) = check_ready(task) else {
+            let Some(Refinement {
+                region,
+                outer,
+                focus: requested,
+                mesh: result,
+                ground,
+            }) = check_ready(task)
+            else {
                 continue;
             };
             lod.task = None;
             // Discard obsolete close views after teleporting to a distant region.
             if requested.dir.distance(focus.dir) < 0.4 {
-                lod.extra_vertices = result.count_vertices() - src.pos.len();
-                mesh.0 = meshes.add(result);
+                if let Some(region) = region {
+                    let Some(material) = material else {
+                        continue;
+                    };
+                    lod.extra_vertices = result.count_vertices() - region.inner.pos.len();
+                    if let Some(outer) = outer {
+                        mesh.0 = meshes.add(outer);
+                    }
+                    let cap = meshes.add(result);
+                    if lod.cap.is_none() {
+                        let mut child = commands.spawn((
+                            DetailCap,
+                            ChildOf(id),
+                            Mesh3d(cap.clone()),
+                            material.clone(),
+                            *t,
+                            *visible,
+                            bevy::camera::visibility::NoFrustumCulling,
+                        ));
+                        if let Some(mask) = layers {
+                            child.insert(mask.clone());
+                        }
+                    }
+                    lod.cap = Some(cap);
+                    lod.region = Some(region);
+                } else {
+                    lod.extra_vertices = result.count_vertices() - src.pos.len();
+                    mesh.0 = meshes.add(result);
+                }
                 lod.shown = Some(requested);
+                lod.refined_ground = ground;
             }
         }
         if lod.shown.is_none_or(|last| !last.near(focus)) {
-            lod.task = Some(
-                AsyncComputeTaskPool::get().spawn(async move { (focus, src.generate(focus)) }),
-            );
+            let ground_base = lod.base_ground.clone();
+            let split = material.is_some() && src.pos.len() >= 65_536;
+            let previous = lod.region.clone();
+            lod.task = Some(AsyncComputeTaskPool::get().spawn(async move {
+                let (region, outer) = if split {
+                    if let Some(r) =
+                        previous.filter(|r| r.bounds.anchor.distance(focus.dir) < TRAVEL)
+                    {
+                        (Some(r), None)
+                    } else {
+                        let (region, outer) = src.region(focus.dir);
+                        (Some(Arc::new(region)), Some(outer))
+                    }
+                } else {
+                    (None, None)
+                };
+                let mesh = region.as_ref().map_or(&*src, |r| &r.inner).generate(focus);
+                let ground = ground_base.map(|base| {
+                    let local = GroundIndex::build(&mesh, src.body);
+                    if let Some(region) = &region {
+                        local.with_shell(base, region.bounds)
+                    } else {
+                        local
+                    }
+                });
+                Refinement {
+                    region,
+                    outer,
+                    focus,
+                    mesh,
+                    ground,
+                }
+            }));
         }
     }
 }
 
+fn screen_density(height: u32, projection: f32) -> f32 {
+    ((height as f32 * projection.abs() * 0.5 / 1024. * 16.).round() / 16.).clamp(0.35, 1.)
+}
+
+pub(crate) fn outer_ring(vertices: usize) -> f32 {
+    (52.0 * (10.0 / vertices as f32).sqrt()).min(0.35)
+}
+
+// Immutable contiguous patches. Bounding spheres enclose every edge
+// midpoint tested on the first round, including shared patch boundaries.
+struct Patch {
+    center: Vec3,
+    extent: f32,
+}
+const PATCH: usize = 128;
+
 struct Source {
-    sampler: SurfaceSampler,
+    patches: std::sync::OnceLock<Vec<Patch>>,
+    sampler: Arc<SurfaceSampler>,
+    ring: f32,
+    boundary: Vec<(usize, Vec3)>,
     body: Body,
     pos: Vec<Vec3>,
     data: Vec<Vec2>,
@@ -184,7 +436,10 @@ impl Source {
             panic!("Expected terrain indices")
         };
         Self {
-            sampler: world.sampler(body),
+            patches: default(),
+            sampler: Arc::new(world.sampler(body)),
+            ring: outer_ring(mesh.count_vertices()),
+            boundary: Vec::new(),
             body,
             pos,
             data,
@@ -192,13 +447,107 @@ impl Source {
         }
     }
 
+    // Partition only on original triangle edges. The guard band covers
+    // camera travel plus an extra row of triangles, so the common boundary
+    // never subdivides. Both meshes use the same full-sphere normals there.
+    fn region(&self, anchor: Vec3) -> (Region, Mesh) {
+        let bounds = CapBounds {
+            anchor,
+            reach_squared: (self.ring + TRAVEL + 0.025).powi(2),
+        };
+        let mut remap = vec![u32::MAX; self.pos.len()];
+        let mut outer = Vec::with_capacity(self.triangles.len());
+        let mut normals = vec![Vec3::ZERO; self.pos.len()];
+        let mut outside = vec![false; self.pos.len()];
+        let mut inner = Source {
+            patches: default(),
+            sampler: self.sampler.clone(),
+            body: self.body,
+            ring: self.ring,
+            pos: vec![],
+            data: vec![],
+            triangles: vec![],
+            boundary: vec![],
+        };
+        for &tri in &self.triangles {
+            let [a, b, c] = tri.map(|i| self.pos[i as usize]);
+            let normal = (b - a).cross(c - a);
+            for i in tri {
+                normals[i as usize] += normal;
+            }
+            if !bounds.contains([a, b, c]) {
+                outer.push(tri);
+                for i in tri {
+                    outside[i as usize] = true;
+                }
+            } else {
+                let local = tri.map(|id| {
+                    let i = id as usize;
+                    if remap[i] == u32::MAX {
+                        remap[i] = inner.pos.len() as u32;
+                        inner.pos.push(self.pos[i]);
+                        inner.data.push(self.data[i]);
+                    }
+                    remap[i]
+                });
+                inner.triangles.push(local);
+            }
+        }
+        for (i, n) in normals.iter_mut().enumerate() {
+            *n = n.normalize_or_zero();
+            if outside[i] && remap[i] != u32::MAX {
+                inner.boundary.push((remap[i] as usize, *n));
+            }
+        }
+        let shell = Mesh::new(
+            PrimitiveTopology::TriangleList,
+            RenderAssetUsages::default(),
+        )
+        .with_inserted_indices(Indices::U32(outer.into_flattened()))
+        .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, self.pos.clone())
+        .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, normals)
+        .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, self.data.clone());
+        (Region { bounds, inner }, shell)
+    }
+
     fn generate(&self, focus: Focus) -> Mesh {
         let mut pos = self.pos.clone();
         let mut data = self.data.clone();
-        let mut active = self.triangles.clone();
-        let mut finished = Vec::with_capacity(active.len());
-        // Each successive ring has half the footprint and twice the linear density.
-        let mut radius = (52.0 * (10.0 / pos.len() as f32).sqrt()).min(0.55);
+        // Every midpoint lies on its sampled radial direction. Store just
+        // the parent radius, ring size and two normal components in color.
+        // The sign of the ring size stores the normal hemisphere.
+        let mut parents = Vec::new();
+        let mut radius = self.ring * focus.density;
+        let patches = self.patches.get_or_init(|| {
+            self.triangles
+                .chunks(PATCH)
+                .map(|chunk| {
+                    let center = pos[chunk[0][0] as usize].normalize();
+                    let mut extent = 0f32;
+                    for &[a, b, c] in chunk {
+                        for (i, j) in [(a, b), (b, c), (c, a)] {
+                            let dir = (pos[i as usize] + pos[j as usize]).normalize();
+                            extent = extent.max(dir.distance_squared(center));
+                        }
+                    }
+                    Patch {
+                        center,
+                        extent: extent.sqrt() + 1e-6,
+                    }
+                })
+                .collect()
+        });
+        let mut active = Vec::new();
+        let mut finished = Vec::with_capacity(
+            self.triangles.len() + focus.settings.max_extra_vertices.min(160_000) * 2,
+        );
+        for (patch, chunk) in patches.iter().zip(self.triangles.chunks(PATCH)) {
+            if patch.center.distance_squared(focus.dir) > (patch.extent + radius).powi(2) {
+                finished.extend_from_slice(chunk);
+            } else {
+                active.extend_from_slice(chunk);
+            }
+        }
         for _ in 0..focus.settings.levels.min(10) {
             if radius <= focus.altitude * 0.52 {
                 break;
@@ -227,9 +576,7 @@ impl Source {
                         if id >= limit {
                             overflow = true;
                         }
-                        // Morph to the old edge at the outside of the ring.
-                        let w = ((1.0 - d2.sqrt() / radius) / 0.35).clamp(0., 1.);
-                        samples.push((i, j, dir, w * w * (3.0 - 2.0 * w)));
+                        samples.push((i, j, dir));
                         id as u32
                     }))
                 };
@@ -248,31 +595,32 @@ impl Source {
                 finished.truncate(start);
                 break;
             }
+            parents.extend(
+                samples
+                    .iter()
+                    .map(|&(i, j, _)| (i as usize, j as usize, radius)),
+            );
             pos.resize(old_len + samples.len(), Vec3::ZERO);
             data.resize(pos.len(), Vec2::ZERO);
-            let (old_pos, added_pos) = pos.split_at_mut(old_len);
-            let (old_uv, added_uv) = data.split_at_mut(old_len);
+            let added_pos = &mut pos[old_len..];
+            let added_uv = &mut data[old_len..];
             let chunk = samples.len().div_ceil(8).max(2048);
             std::thread::scope(|scope| {
-                let old_pos = &*old_pos;
-                let old_uv = &*old_uv;
                 for ((batch, vertices), uv) in samples
                     .chunks(chunk)
                     .zip(added_pos.chunks_mut(chunk))
                     .zip(added_uv.chunks_mut(chunk))
                 {
                     scope.spawn(move || {
-                        for (k, &(a, b, dir, weight)) in batch.iter().enumerate() {
+                        for (k, &(_, _, dir)) in batch.iter().enumerate() {
                             let value = self.sampler.sample(dir);
                             let height = if self.body == Body::Planet {
                                 value.x.max(0.)
                             } else {
                                 value.x
                             };
-                            let (i, j) = (a as usize, b as usize);
-                            vertices[k] = ((old_pos[i] + old_pos[j]) * 0.5)
-                                .lerp(dir * (1.0 + height), weight);
-                            uv[k] = ((old_uv[i] + old_uv[j]) * 0.5).lerp(value, weight);
+                            vertices[k] = dir * (1.0 + height);
+                            uv[k] = value;
                         }
                     });
                 }
@@ -292,6 +640,25 @@ impl Source {
                 normals[v] += n;
             }
         }
+        for n in &mut normals {
+            *n = n.normalize_or_zero();
+        }
+        for &(i, n) in &self.boundary {
+            normals[i] = n;
+        }
+        let mut coarse = vec![Vec4::ZERO; self.pos.len()];
+        let mut coarse_uv = vec![Vec2::ZERO; self.pos.len()];
+
+        for (i, j, radius) in parents {
+            let n = (normals[i] + normals[j]).normalize_or_zero();
+            coarse.push(Vec4::new(
+                (pos[i] + pos[j]).length() * 0.5,
+                radius.copysign(n.z),
+                n.x,
+                n.y,
+            ));
+            coarse_uv.push((data[i] + data[j]) * 0.5);
+        }
         Mesh::new(
             PrimitiveTopology::TriangleList,
             RenderAssetUsages::default(),
@@ -299,13 +666,9 @@ impl Source {
         .with_inserted_indices(Indices::U32(finished.into_flattened()))
         .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, pos)
         .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, data)
-        .with_inserted_attribute(
-            Mesh::ATTRIBUTE_NORMAL,
-            normals
-                .into_iter()
-                .map(|n| n.normalize_or_zero())
-                .collect::<Vec<_>>(),
-        )
+        .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, normals)
+        .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, coarse)
+        .with_inserted_attribute(Mesh::ATTRIBUTE_UV_1, coarse_uv)
     }
 }
 
@@ -354,6 +717,203 @@ mod tests {
         assert_eq!(p.len() + ix.len() / 3, edges.len() + 2);
     }
     #[test]
+    fn persistent_region_matches_the_closed_mesh_at_the_travel_limit() {
+        let world = World::default();
+        let base = world.mesh(Body::Moon, 48);
+        let src = Source::read(&base, world, Body::Moon);
+        let (region, shell) = src.region(Vec3::Z);
+        let focus = Focus {
+            density: 1.,
+            dir: Vec3::new(TRAVEL, 0., 1.).normalize(),
+            altitude: 0.03,
+            settings: LodSettings {
+                levels: 3,
+                ..default()
+            },
+        };
+        let full = src.generate(focus);
+        let inner = region.inner.generate(focus);
+        let combined = GroundIndex::build(&inner, Body::Moon).with_shell(
+            Arc::new(GroundIndex::build(&base, Body::Moon)),
+            region.bounds,
+        );
+        let reference = GroundIndex::build(&full, Body::Moon);
+        for i in -100..=100 {
+            let angle = i as f32 * 0.009;
+            let d = Dir3::new(Vec3::new(angle.sin(), 0.007, angle.cos())).unwrap();
+            for altitude in [1.01, 1.12, 1.4] {
+                let eye = focus.dir * altitude;
+                let a = combined.terrain_point(d, eye).unwrap();
+                let b = reference.terrain_point(d, eye).unwrap();
+                assert!(a.distance(b) < 2e-6);
+                let shape = crate::UprightFootprint {
+                    base_radius: 0.003,
+                    clearance_radius: 0.006,
+                    clearance_height: 0.05,
+                    max_sink: 0.05,
+                    max_drop: 0.05,
+                    max_slope: 1.5,
+                    margin: 0.00001,
+                };
+                match (combined.seat(d, eye, shape), reference.seat(d, eye, shape)) {
+                    (Ok(x), Ok(y)) => assert!(x.position.distance(y.position) < 2e-6),
+                    (Err(x), Err(y)) => assert_eq!(x, y),
+                    mismatch => panic!("{mismatch:?}"),
+                }
+            }
+        }
+        let triangles = |mesh: &Mesh| {
+            let pos = mesh
+                .attribute(Mesh::ATTRIBUTE_POSITION)
+                .unwrap()
+                .as_float3()
+                .unwrap();
+            let Some(Indices::U32(indices)) = mesh.indices() else {
+                panic!()
+            };
+            indices
+                .as_chunks::<3>()
+                .0
+                .iter()
+                .map(|tri| tri.map(|i| pos[i as usize].map(f32::to_bits)))
+                .collect::<Vec<_>>()
+        };
+        let mut expected = triangles(&full);
+        let mut actual = triangles(&shell);
+        actual.extend(triangles(&inner));
+        expected.sort_unstable();
+        actual.sort_unstable();
+        assert_eq!(expected.len(), actual.len());
+        assert!(actual == expected);
+        assert!(inner.count_vertices() < full.count_vertices());
+    }
+
+    #[test]
+    fn viewport_scales_the_ring_budget() {
+        assert!(screen_density(360, 2.) < screen_density(900, 2.));
+        assert_eq!(screen_density(2160, 2.), 1.);
+        assert!(screen_density(360, 3.) > screen_density(360, 2.));
+    }
+
+    #[test]
+    fn first_ring_collapses_to_exact_base_edges() {
+        let world = World::default();
+        let base = world.mesh(Body::Planet, 24);
+        let src = Source::read(&base, world, Body::Planet);
+        let mesh = src.generate(Focus {
+            density: 1.,
+            dir: Vec3::Z,
+            altitude: 0.04,
+            settings: LodSettings {
+                levels: 1,
+                ..default()
+            },
+        });
+        let pos = mesh
+            .attribute(Mesh::ATTRIBUTE_POSITION)
+            .unwrap()
+            .as_float3()
+            .unwrap();
+        let Some(VertexAttributeValues::Float32x4(morph)) = mesh.attribute(Mesh::ATTRIBUTE_COLOR)
+        else {
+            panic!()
+        };
+        let Some(VertexAttributeValues::Float32x2(uv)) = mesh.attribute(Mesh::ATTRIBUTE_UV_1)
+        else {
+            panic!()
+        };
+        assert!(pos.len() > src.pos.len());
+        assert!(morph[..src.pos.len()].iter().all(|m| m[0] == 0.));
+        let mut edges = Vec::new();
+        for &[a, b, c] in &src.triangles {
+            for (i, j) in [(a, b), (b, c), (c, a)] {
+                let (i, j) = (i as usize, j as usize);
+                edges.push((
+                    (src.pos[i] + src.pos[j]) * 0.5,
+                    (src.data[i] + src.data[j]) * 0.5,
+                ));
+            }
+        }
+        for k in (src.pos.len()..pos.len()).step_by(13) {
+            let [radius, ring, x, y] = morph[k];
+            assert!(ring.abs() > 0. && x * x + y * y <= 1.00001);
+            let p = Vec3::from(pos[k]).normalize() * radius;
+            assert!(
+                edges
+                    .iter()
+                    .any(|(mid, value)| mid.distance(p) < 0.000001 && value.to_array() == uv[k])
+            );
+        }
+    }
+
+    #[test]
+    fn late_contacts_follow_reused_patch_and_return_to_orbit() {
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, TerrainLodPlugin))
+            .init_resource::<Assets<Mesh>>();
+        let world = World::default();
+        let base = app
+            .world_mut()
+            .resource_mut::<Assets<Mesh>>()
+            .add(world.mesh(Body::Moon, 81));
+        let body = app
+            .world_mut()
+            .spawn((
+                Mesh3d(base.clone()),
+                MeshMaterial3d::<Surface>::default(),
+                InheritedVisibility::VISIBLE,
+                GlobalTransform::IDENTITY,
+                TerrainLod::new(base.clone(), world, Body::Moon),
+            ))
+            .id();
+        let camera = app.world_mut().spawn(Camera3d::default()).id();
+        let settle = |app: &mut App, eye| {
+            app.world_mut()
+                .entity_mut(camera)
+                .insert(GlobalTransform::from_translation(eye));
+            let start = std::time::Instant::now();
+            loop {
+                app.update();
+                if !app.world().get::<TerrainLod>(body).unwrap().pending() {
+                    break;
+                }
+                assert!(start.elapsed().as_secs() < 20);
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
+        };
+        settle(&mut app, Vec3::Z * 1.04);
+        let shell = app.world().get::<Mesh3d>(body).unwrap().0.id();
+        assert_ne!(shell, base.id());
+        app.world_mut()
+            .get_mut::<TerrainLod>(body)
+            .unwrap()
+            .enable_ground_contacts();
+        for eye in [
+            Vec3::Z * 1.04,
+            Vec3::new(0.08, 0., 1.02),
+            Vec3::X * 1.04,
+            Vec3::Z * 4.,
+        ] {
+            settle(&mut app, eye);
+            let lod = app.world().get::<TerrainLod>(body).unwrap();
+            assert!(
+                lod.ground()
+                    .unwrap()
+                    .terrain_point(Dir3::new(eye).unwrap(), eye)
+                    .is_some()
+            );
+            let handle = app.world().get::<Mesh3d>(body).unwrap().0.id();
+            assert_eq!(lod.cap.is_some(), eye.length() < 2.);
+            if eye.x < 0.1 && eye.z < 2. {
+                assert_eq!(handle, shell);
+            } else {
+                assert_ne!(handle, shell);
+            }
+            assert_eq!(handle == base.id(), eye.length() > 2.);
+        }
+    }
+
+    #[test]
     fn approaching_a_scaled_moon_refines_and_departing_restores_the_same_handle() {
         let mut app = App::new();
         app.add_plugins((MinimalPlugins, TerrainLodPlugin))
@@ -375,6 +935,9 @@ mod tests {
                 TerrainLod::new(base.clone(), world, Body::Moon),
             ))
             .id();
+        let mut terrain = app.world_mut().get_mut::<TerrainLod>(body).unwrap();
+        assert!(terrain.ground().is_none());
+        terrain.enable_ground_contacts();
         let far = GlobalTransform::from_translation(center + Vec3::Z);
         let eye = app.world_mut().spawn((Camera3d::default(), far)).id();
         app.world_mut().spawn((
@@ -391,6 +954,10 @@ mod tests {
         let state = |app: &App| {
             let lod = app.world().get::<TerrainLod>(body).unwrap();
             let handle = app.world().get::<Mesh3d>(body).unwrap();
+            let assets = app.world().resource::<Assets<Mesh>>();
+            lod.ground()
+                .unwrap()
+                .verify_mesh(assets.get(&handle.0).unwrap());
             (
                 handle.0.id() == base.id(),
                 lod.extra_vertices,
@@ -431,6 +998,7 @@ mod tests {
         let mut sizes = vec![];
         for altitude in [1.4, 0.23, 0.06, 0.009] {
             let mesh = src.generate(Focus {
+                density: 1.,
                 dir: Vec3::new(-0.23, 0.48, 0.94).normalize(),
                 altitude,
                 settings: default(),
@@ -441,6 +1009,7 @@ mod tests {
         assert_eq!(sizes[0], base.count_vertices());
         assert!(sizes.windows(2).all(|s| s[1] > s[0]));
         let mesh = src.generate(Focus {
+            density: 1.,
             dir: Vec3::Y,
             altitude: 0.009,
             settings: LodSettings {
@@ -450,5 +1019,34 @@ mod tests {
         });
         assert!(mesh.count_vertices() <= base.count_vertices() + 3000);
         verify(&mesh);
+    }
+}
+
+#[cfg(test)]
+#[test]
+#[ignore = "manual timing of a fixed zoom and pan path"]
+fn profile_refinement() {
+    let world = World::default();
+    let base = world.mesh(Body::Planet, 190);
+    let source = Source::read(&base, world, Body::Planet);
+    for altitude in [0.35, 0.068, 0.009, 0.003] {
+        let mut times = Vec::new();
+        let mut extra = 0;
+        for i in 0..6 {
+            let start = std::time::Instant::now();
+            let mesh = source.generate(Focus {
+                density: 1.,
+                dir: Vec3::new(0.02 * i as f32, 0.35, 1.).normalize(),
+                altitude,
+                settings: LodSettings::default(),
+            });
+            extra += mesh.count_vertices() - source.pos.len();
+            times.push(start.elapsed().as_millis());
+        }
+        times.sort();
+        eprintln!(
+            "altitude {altitude} mean extra {} build ms {times:?}",
+            extra / 6
+        );
     }
 }

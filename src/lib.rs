@@ -71,13 +71,14 @@
 //! let world = Preset::Lagoon.world(42);
 //! let terrain = world.sampler(Body::Planet);
 //! let site = terrain.site(Dir3::Z);
-//! let depth_m = site.depth * world.profile.water.radius_m;
+//! let depth_m = site.depth * world.profile.physics.radius_m;
 //!
 //! assert!(depth_m >= 0.0);
 //! assert_eq!(site.radius(), terrain.radius(Dir3::Z));
 //! ```
 //!
-//! [`SurfaceSite::depth`] measures down from mean sea level. For the waves
+//! [`SurfaceSite::depth`] measures from the local river or lake surface, or mean sea level
+//! down to the bed. For ocean waves
 //! passing overhead, evaluate [`World::ocean`] at the time you want and call
 //! [`Ocean::sample`] with the same direction. [`World::weather`] gives you a
 //! snapshot of the storms at that time.
@@ -93,6 +94,20 @@
 //! * For a landscape that extends across a plane, use [`FlatTerrainPlugin`].
 //!   [`Landscape2dPlugin`] draws a side view on a 2D camera.
 #![warn(missing_docs)]
+mod bake;
+pub use bake::PlanetBake;
+mod branches;
+pub use branches::Branch;
+mod channels;
+mod hydrology;
+pub use hydrology::{Crossing, WaterInfo, WaterKind};
+mod lakes;
+pub use lakes::Lake;
+mod contact;
+pub use contact::{
+    ContactError, ContactPatch, GroundIndex, GroundSeat, OrientedFootprint, SurfaceProbe,
+    UprightFootprint,
+};
 mod flat;
 mod flat_render;
 pub use flat::{FlatChunk, FlatSample, FlatTerrain};
@@ -104,14 +119,17 @@ pub use landscape_render::Landscape2dPlugin;
 pub mod lod;
 mod weather;
 pub use weather::{Conditions, WeatherFrame, WeatherSettings};
+mod atmosphere;
 mod noise;
+pub use atmosphere::{AtmosphereHeight, CloudAltitudes, PlanetPhysics, ResolvedAtmosphere};
 mod ocean;
 pub mod rivers;
+pub mod scatter;
 mod streams;
-pub use lod::{LodSettings, TerrainLod, TerrainLodPlugin};
+pub use lod::{LodSettings, TerrainLod, TerrainLodPlugin, TerrainRefinement};
 pub use ocean::{Ocean, WaterSample, WaterSettings};
 pub use rivers::RiverNetwork;
-pub use streams::{RiverPlugin, Rivers};
+pub use streams::{RiverPlugin, Rivers, TiledWater};
 mod profile;
 pub use profile::{Preset, Profile, Terrain};
 mod terrain;
@@ -121,19 +139,24 @@ pub use terrain::{Body, SurfaceSampler, World};
 pub mod material;
 mod physics;
 mod plugin;
+mod presentation;
+pub use presentation::{CanopyMask, PropDetail, PropPalette, PropPresentation};
 mod site;
 pub use lod::IgnoreTerrainLod;
 pub use physics::{Gravity, GravityMember, GravityPlugin, Velocity};
-pub use plugin::{PlanetPlugin, SkySettings, Starfield};
+pub use plugin::{CloudQuality, PlanetPlugin, SkySettings, Starfield, SurfaceLight};
 pub use site::{MapHit, SurfaceSite};
 
 /// Common types for spherical worlds. Import this alongside Bevy's prelude.
 /// The generator's [`crate::World`] is available here as `PlanetWorld`.
 pub mod prelude {
     pub use crate::{
-        Body, BodyKind, CelestialBody, Gravity, GravityMember, GravityPlugin, IgnoreTerrainLod,
-        LodSettings, MapHit, PlanetPlugin, Preset, Profile, SkySettings, Starfield, SurfaceSampler,
-        SurfaceSite, Terrain, Velocity, World as PlanetWorld,
+        AtmosphereHeight, Body, BodyKind, CanopyMask, CelestialBody, CloudAltitudes, CloudQuality,
+        ContactError, ContactPatch, Gravity, GravityMember, GravityPlugin, GroundIndex, GroundSeat,
+        IgnoreTerrainLod, LodSettings, MapHit, OrientedFootprint, PlanetPhysics, PlanetPlugin,
+        Preset, Profile, PropDetail, PropPalette, PropPresentation, ResolvedAtmosphere,
+        SkySettings, Starfield, SurfaceLight, SurfaceProbe, SurfaceSampler, SurfaceSite, Terrain,
+        TerrainLod, TerrainRefinement, UprightFootprint, Velocity, World as PlanetWorld,
     };
 }
 

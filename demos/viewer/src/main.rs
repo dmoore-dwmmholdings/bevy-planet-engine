@@ -25,6 +25,15 @@ enum Focus {
     Moon,
 }
 
+#[derive(Clone, Copy)]
+enum WaterView {
+    Falls,
+    Braid,
+    Delta,
+    River,
+    Lake,
+}
+
 #[derive(Resource)]
 struct Viewer {
     world: World,
@@ -34,13 +43,14 @@ struct Viewer {
     tilt: f32,
     zoom: f32,
     levels: u8,
-    river: bool,
+    water_view: Option<WaterView>,
     sun: f32,
     time: f32,
     clouds: bool,
     moving: bool,
     hud: bool,
     editor: bool,
+    cache_dir: Option<std::path::PathBuf>,
     capture: Option<String>,
 }
 impl Default for Viewer {
@@ -51,15 +61,16 @@ impl Default for Viewer {
             yaw: 0.0,
             pitch: 0.0,
             tilt: 0.0,
-            zoom: 1.0,
+            zoom: 1.1,
             levels: 8,
-            river: false,
+            water_view: None,
             sun: -0.95,
             time: 0.0,
             clouds: true,
             moving: true,
             hud: true,
             editor: false,
+            cache_dir: None,
             capture: None,
         }
     }
@@ -128,14 +139,19 @@ impl Viewer {
                 | "--frequency" | "--roughness" | "--weather-speed" | "--wind" | "--storms"
                 | "--haze" | "--time" | "--radius-km" | "--sea-wind" | "--tides" | "--runoff"
                 | "--gravity" | "--low-clouds" | "--mid-clouds" | "--high-clouds"
-                | "--cloud-base" => {
+                | "--atmosphere-m" | "--cloud-base" => {
                     let n = value().parse::<f32>().expect("expected a number");
                     assert!(n.is_finite());
                     let p = &mut v.world.profile;
                     match arg.as_str() {
                         "--time" => v.time = n,
-                        "--radius-km" => p.water.radius_m = n.clamp(20., 20000.) * 1000.,
-                        "--gravity" => p.water.gravity_m_s2 = n.clamp(0.5, 40.),
+                        "--radius-km" => p.physics.radius_m = n.clamp(20., 20000.) * 1000.,
+                        "--gravity" => p.physics.gravity_m_s2 = (n > 0.).then_some(n),
+                        "--atmosphere-m" => {
+                            p.atmosphere_height = bevy_planet_engine::AtmosphereHeight::Explicit {
+                                height_m: n.max(0.),
+                            }
+                        }
                         "--sea-wind" => p.water.wind_m_s = n.clamp(0., 32.),
                         "--tides" => p.water.tides = n.clamp(0., 5.),
                         "--runoff" => p.water.runoff = n.clamp(0., 3.),
@@ -145,7 +161,7 @@ impl Viewer {
                         "--low-clouds" => p.weather.cloud_layers.x = n.clamp(0., 2.),
                         "--mid-clouds" => p.weather.cloud_layers.y = n.clamp(0., 2.),
                         "--high-clouds" => p.weather.cloud_layers.z = n.clamp(0., 2.),
-                        "--cloud-base" => p.weather.cloud_base = n.clamp(0.018, 0.029),
+                        "--cloud-base" => p.weather.cloud_base = n.clamp(18. / 70., 29. / 70.),
                         "--haze" => p.weather.haze = n.clamp(0., 3.),
                         "--density" => p.density = n.clamp(0., 3.),
                         "--clouds" => p.clouds = n.clamp(0., 2.),
@@ -177,7 +193,11 @@ impl Viewer {
                         .filter(|n| *n <= 10000)
                         .expect("expected 0 to 10000 impacts")
                 }
-                "--river" => v.river = true,
+                "--river" => v.water_view = Some(WaterView::River),
+                "--falls" => v.water_view = Some(WaterView::Falls),
+                "--delta" => v.water_view = Some(WaterView::Delta),
+                "--braid" => v.water_view = Some(WaterView::Braid),
+                "--lake" => v.water_view = Some(WaterView::Lake),
                 "--moon" => v.focus = Focus::Moon,
                 "--planet" => v.focus = Focus::Planet,
                 "--altitude" => {
@@ -202,6 +222,7 @@ impl Viewer {
                 "--clear" => v.clouds = false,
                 "--still" => v.moving = false,
                 "--no-hud" => v.hud = false,
+                "--cache-dir" => v.cache_dir = Some(value().into()),
                 "--capture" => {
                     v.capture = Some(value());
                     v.moving = false;
@@ -209,10 +230,10 @@ impl Viewer {
                 }
                 "--help" => {
                     println!(
-                        "Generation: --preset temperate|desert|frozen|volcanic|fungal|lagoon, then --terrain NAME --palette NAME --sky RRGGBB --density N --haze N --clouds N --low-clouds N --mid-clouds N --high-clouds N --cloud-base RADII --wind N --storms N --weather-speed N --time SECONDS --temperature N --moisture N --relief N --frequency N --roughness N"
+                        "Generation: --preset temperate|desert|frozen|volcanic|fungal|lagoon, then --terrain NAME --palette NAME --sky RRGGBB --density N --haze N --clouds N --low-clouds N --mid-clouds N --high-clouds N --cloud-base FRACTION --atmosphere-m METERS --wind N --storms N --weather-speed N --time SECONDS --temperature N --moisture N --relief N --frequency N --roughness N"
                     );
                     println!(
-                        "bevy-planet-engine [--seed N] [--sea LEVEL] [--impacts N] [--editor] [--lod 0..10] [--planet|--moon|--river] [--radius-km N] [--gravity N] [--sea-wind N] [--tides N] [--runoff N] [--altitude RADII] [--yaw DEGREES] [--tilt DEGREES] [--clear] [--still] [--no-hud] [--capture FILE.png]"
+                        "bevy-planet-engine [--seed N] [--sea LEVEL] [--impacts N] [--editor] [--lod 0..10] [--planet|--moon|--river|--lake|--falls|--delta|--braid] [--radius-km N] [--gravity N] [--sea-wind N] [--tides N] [--runoff N] [--altitude RADII] [--yaw DEGREES] [--tilt DEGREES] [--clear] [--still] [--no-hud] [--cache-dir DIRECTORY] [--capture FILE.png]"
                     );
                     std::process::exit(0);
                 }
@@ -298,6 +319,7 @@ fn main() -> AppExit {
             })
             .set(WindowPlugin {
                 primary_window: Some(Window {
+                    visible: !capture_mode,
                     title: "Bevy Planet Engine".into(),
                     resolution: (1440, 900).into(),
                     ..default()
@@ -320,7 +342,7 @@ fn main() -> AppExit {
             editor::update::<Viewer>,
             regenerate,
             animate,
-            river_camera,
+            water_camera,
             orbit_camera,
             update_hud,
             capture,
@@ -328,6 +350,43 @@ fn main() -> AppExit {
             .chain(),
     )
     .run()
+}
+
+// Cache only startup recipes. Slider edits should never fill the disk.
+fn initial_mesh(v: &Viewer) -> Mesh {
+    use std::{
+        fs::{self, File},
+        io::{self, BufWriter, Write},
+    };
+    let Some(dir) = &v.cache_dir else {
+        return v.world.mesh(Body::Planet, SUBDIVISIONS);
+    };
+    let path = dir.join(v.world.planet_cache_name(SUBDIVISIONS));
+    match File::open(&path).and_then(|f| v.world.read_planet(SUBDIVISIONS, f)) {
+        Ok(bake) => {
+            println!("Loaded planet from {}", path.display());
+            return bake.into_parts().1.unwrap();
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(e) => warn!("Rebuilding {} after {e}", path.display()),
+    }
+    let bake = v.world.bake_planet(SUBDIVISIONS);
+    let save = || -> io::Result<()> {
+        fs::create_dir_all(dir)?;
+        let tmp = path.with_extension(format!("{}.tmp", std::process::id()));
+        let mut out = BufWriter::new(File::create_new(&tmp)?);
+        let result = bake.write_to(&mut out).and_then(|_| out.flush());
+        drop(out);
+        let result = result.and_then(|_| fs::rename(&tmp, &path));
+        if result.is_err() {
+            let _ = fs::remove_file(tmp);
+        }
+        result
+    };
+    if let Err(e) = save() {
+        warn!("Could not cache planet at {} ({e})", path.display());
+    }
+    bake.into_parts().1.unwrap()
 }
 
 fn setup(
@@ -338,7 +397,21 @@ fn setup(
     mut buffers: ResMut<Assets<bevy::render::storage::ShaderBuffer>>,
     v: Res<Viewer>,
 ) {
+    // Use a fixed physical size for reproducible captures even on HiDPI
+    // displays, independent of window occlusion and swapchain readback.
+    let target = if v.capture.is_some() {
+        bevy::camera::RenderTarget::from(images.add(Image::new_target_texture(
+            1440,
+            900,
+            bevy::render::render_resource::TextureFormat::Bgra8UnormSrgb,
+            None,
+        )))
+    } else {
+        default()
+    };
     commands.spawn((
+        target,
+        bevy::ui::IsDefaultUiCamera,
         Camera3d::default(),
         v.camera(1.6, None),
         Projection::Perspective(PerspectiveProjection {
@@ -355,7 +428,7 @@ fn setup(
     let detail = images.add(rock_map());
     let empty = buffers.add(bevy::render::storage::ShaderBuffer::from(vec![Vec4::ZERO]));
     let volume = images.add(bevy_planet_engine::material::cloud_map());
-    let planet = v.world.mesh(Body::Planet, SUBDIVISIONS);
+    let planet = initial_mesh(&v);
     let relief = images.add(bevy_planet_engine::material::cloud_relief(&planet));
     commands.insert_resource(Generation {
         relief: relief.clone(),
@@ -372,7 +445,12 @@ fn setup(
             RADIUS,
             v.world.mesh(Body::Moon, SUBDIVISIONS),
         ),
-        (Layer::Air, Vec3::ZERO, 1.07, atmosphere_mesh()),
+        (
+            Layer::Air,
+            Vec3::ZERO,
+            v.world.atmosphere().outer_radius,
+            atmosphere_mesh(),
+        ),
         (Layer::Sky, Vec3::ZERO, 200., sky),
     ] {
         let material = surfaces.add(Surface {
@@ -451,7 +529,7 @@ fn controls(
     ] {
         if keys.just_pressed(key) {
             v.focus = focus;
-            v.zoom = 1.0;
+            v.zoom = 1.1;
             v.yaw = 0.0;
             v.pitch = 0.0;
             v.tilt = 0.0;
@@ -523,7 +601,7 @@ fn regenerate(
             return;
         };
         generation.task = None;
-        if v.world.same_landscape(&world) && v.world.impacts == world.impacts {
+        if v.world.same_surface(&world) && v.world.impacts == world.impacts {
             generation.relief = images.add(bevy_planet_engine::material::cloud_relief(&planet));
             let planet = meshes.add(planet);
             let moon = moon.map(|m| meshes.add(m));
@@ -545,8 +623,7 @@ fn regenerate(
         }
     }
     let world = v.world;
-    if generation.displayed.same_landscape(&world) && world.impacts == generation.displayed.impacts
-    {
+    if generation.displayed.same_surface(&world) && world.impacts == generation.displayed.impacts {
         generation.displayed = world;
     } else {
         let new_moon = world.seed != generation.displayed.seed
@@ -560,44 +637,124 @@ fn regenerate(
     }
 }
 
-fn river_camera(
+fn water_camera(
     mut v: ResMut<Viewer>,
     keys: Res<ButtonInput<KeyCode>>,
     rivers: Query<&Rivers>,
     generation: Res<Generation>,
 ) {
     if keys.just_pressed(KeyCode::KeyR) {
-        v.river = true;
+        v.water_view = Some(WaterView::River);
     }
-    if !v.river || generation.task.is_some() {
+    let Some(view) = v.water_view else { return };
+    if generation.task.is_some() {
         return;
     }
-    let Some(net) = rivers.iter().find_map(Rivers::network) else {
+    let Some((rivers, net)) = rivers.iter().find_map(|r| Some((r, r.network()?))) else {
         return;
     };
-    v.river = false;
+    v.water_view = None;
     let light = v.sun_dir();
-    let Some(reach) = net
-        .reaches()
-        .iter()
-        .filter(|r| r.start.dot(light) > 0.55 && r.head > 0.0007)
-        .max_by(|a, b| a.discharge_m3_s.total_cmp(&b.discharge_m3_s))
-    else {
-        return;
+    let (point, reach, altitude, label) = match view {
+        WaterView::River => {
+            let Some(reach) = net
+                .reaches()
+                .iter()
+                .filter(|r| r.start.dot(light) > 0.55 && r.head > 0.0007)
+                .max_by(|a, b| a.discharge_m3_s.total_cmp(&b.discharge_m3_s))
+            else {
+                return;
+            };
+            ((reach.start + reach.end).normalize(), reach, 0.068, "River")
+        }
+        WaterView::Braid | WaterView::Delta => {
+            let sampler = v.world.sampler(Body::Planet);
+            let delta = matches!(view, WaterView::Delta);
+            let Some((_, point, reach)) = sampler
+                .branches()
+                .iter()
+                .enumerate()
+                .filter(|(_, b)| b.delta == delta)
+                .filter_map(|(i, b)| {
+                    let mid = sampler.branch_path(i).nth(5)?;
+                    let main = sampler.river_path(b.reach).nth(2)?;
+                    let p = (*mid.direction + *main.direction).normalize();
+                    let separation = sampler
+                        .river_path(b.reach)
+                        .map(|s| s.direction.distance(*mid.direction))
+                        .fold(f32::INFINITY, f32::min);
+                    let size = separation * mid.width_m.sqrt();
+                    Some(((p.dot(light) > 0.48, (size * 1e6) as usize), p, b.reach))
+                })
+                .max_by_key(|v| v.0)
+            else {
+                eprintln!("No matching branch on this planet");
+                return;
+            };
+            (
+                point,
+                &net.reaches()[reach],
+                0.019,
+                if delta { "Delta" } else { "Braid" },
+            )
+        }
+        WaterView::Falls => {
+            let sampler = v.world.sampler(Body::Planet);
+            let mut best = None;
+            let mut score = 0.;
+            for (i, r) in net.reaches().iter().enumerate() {
+                if r.start.dot(light) < 0.45 {
+                    continue;
+                }
+                let mut path = sampler.river_path(i);
+                let Some(mut a) = path.next() else {
+                    continue;
+                };
+                for b in path {
+                    let drop = a.level - b.level;
+                    let weight = drop * a.width_m.min(b.width_m);
+                    if drop > 2. * a.direction.distance(*b.direction) && weight > score {
+                        score = weight;
+                        best = Some(((*a.direction + *b.direction).normalize(), r, 0.008, "Falls"));
+                    }
+                    a = b;
+                }
+            }
+            let Some(result) = best else {
+                eprintln!("No sunlit falls on this planet");
+                return;
+            };
+            result
+        }
+        WaterView::Lake => {
+            let Some(lake) = rivers.lakes().iter().max_by_key(|lake| {
+                let span = lake
+                    .shoreline()
+                    .iter()
+                    .map(|p| p.distance(*lake.center))
+                    .sum::<f32>();
+                (lake.center.dot(light) > 0.68, (span * 1e6) as usize)
+            }) else {
+                eprintln!("No river-fed lakes on this planet");
+                return;
+            };
+            (*lake.center, &net.reaches()[lake.spillway], 0.022, "Lake")
+        }
     };
-    let point = (reach.start + reach.end).normalize();
     v.focus = Focus::Planet;
     v.yaw = point.x.atan2(point.z);
     v.pitch = -point.y.asin();
-    v.tilt = 0.;
-    // Preserve a closer --altitude when capturing the river from the CLI.
+    if keys.just_pressed(KeyCode::KeyR) {
+        v.tilt = 0.;
+    }
+    // Preserve a closer --altitude when capturing water from the CLI.
     v.zoom = if keys.just_pressed(KeyCode::KeyR) {
         0.068 / 2.22
     } else {
-        v.zoom.min(0.068 / 2.22)
+        v.zoom.min(altitude / 2.22)
     };
     println!(
-        "River at {:.3} degrees yaw, {:.3} degrees pitch, {:.2} m3/s",
+        "{label} at {:.3} degrees yaw, {:.3} degrees pitch, {:.2} m3/s",
         v.yaw.to_degrees(),
         v.pitch.to_degrees(),
         reach.discharge_m3_s
@@ -639,6 +796,9 @@ fn animate(
         v.time += time.delta_secs();
     }
     for (layer, mut vis, mut transform) in &mut layers {
+        if *layer == Layer::Air {
+            transform.scale = Vec3::splat(v.world.atmosphere().outer_radius);
+        }
         if *layer == Layer::Moon {
             transform.translation = v.moon();
         }
@@ -653,7 +813,7 @@ fn animate(
     for (_, s) in surfaces.iter_mut() {
         s.ocean = sea;
         s.relief = Some(generation.relief.clone());
-        s.planet = Some(v.world);
+        s.planet = Some(generation.displayed);
         if s.sun_layer.w == 1. {
             s.center_radius = v.moon().extend(RADIUS);
         }
@@ -715,6 +875,7 @@ fn update_hud(
 }
 
 fn capture(
+    target: Single<&bevy::camera::RenderTarget, With<Camera3d>>,
     mut commands: Commands,
     v: Res<Viewer>,
     mut frames: Local<u32>,
@@ -733,34 +894,36 @@ fn capture(
                 lod.iter().map(|l| l.extra_vertices).sum::<usize>()
             );
             let path = path.clone();
-            commands.spawn(Screenshot::primary_window()).observe(
-                move |frame: On<ScreenshotCaptured>, mut exit: MessageWriter<AppExit>| {
-                    let result = frame
-                        .image
-                        .clone()
-                        .try_into_dynamic()
-                        .map_err(|err| err.to_string())
-                        .and_then(|img| {
-                            let rgb = img.into_rgb8();
-                            // A failed shader can leave only the clear color and tone-map dither.
-                            let (lo, hi) = rgb
-                                .as_raw()
-                                .iter()
-                                .fold((255u8, 0u8), |(lo, hi), &v| (lo.min(v), hi.max(v)));
-                            if hi - lo < 16 {
-                                return Err("blank frame, check shader startup".to_string());
+            commands
+                .spawn(Screenshot::image(target.as_image().unwrap().clone()))
+                .observe(
+                    move |frame: On<ScreenshotCaptured>, mut exit: MessageWriter<AppExit>| {
+                        let result = frame
+                            .image
+                            .clone()
+                            .try_into_dynamic()
+                            .map_err(|err| err.to_string())
+                            .and_then(|img| {
+                                let rgb = img.into_rgb8();
+                                // A failed shader can leave only the clear color and tone-map dither.
+                                let (lo, hi) = rgb
+                                    .as_raw()
+                                    .iter()
+                                    .fold((255u8, 0u8), |(lo, hi), &v| (lo.min(v), hi.max(v)));
+                                if hi - lo < 16 {
+                                    return Err("blank frame, check shader startup".to_string());
+                                }
+                                rgb.save(&path).map_err(|err| err.to_string())
+                            });
+                        exit.write(match result {
+                            Ok(()) => AppExit::Success,
+                            Err(err) => {
+                                error!("Cannot save {path}: {err}");
+                                AppExit::error()
                             }
-                            rgb.save(&path).map_err(|err| err.to_string())
                         });
-                    exit.write(match result {
-                        Ok(()) => AppExit::Success,
-                        Err(err) => {
-                            error!("Cannot save {path}: {err}");
-                            AppExit::error()
-                        }
-                    });
-                },
-            );
+                    },
+                );
         }
     }
 }

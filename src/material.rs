@@ -20,6 +20,40 @@ pub struct Climate {
     climate: Vec4,
     style: Vec4,
     colors: [Vec4; 8],
+    cursor: Vec2,
+    light_radii: Vec2,
+    brightness: f32,
+    prop: Vec4,
+    canopy_axes: [Vec4; 2],
+}
+
+impl Climate {
+    pub(crate) fn set_canopy(&mut self, axes: [Vec4; 2]) {
+        self.canopy_axes = axes;
+    }
+    pub(crate) fn set_prop(&mut self, color: Vec3) {
+        self.prop = color.extend(1.);
+    }
+
+    pub(crate) fn set_river_ring(&mut self, radius: f32) {
+        self.style.z = radius;
+    }
+
+    // Use the existing per-frame upload, independent of terrain and material creation.
+    pub(crate) fn set_light(&mut self, light: crate::SurfaceLight) {
+        self.cursor = light.cursor.unwrap_or_default();
+        self.light_radii = Vec2::new(light.screen_radius, light.max_ground_radius);
+        self.brightness = if light.cursor.is_some()
+            && self.cursor.is_finite()
+            && self.light_radii.is_finite()
+            && self.light_radii.min_element() > 0.
+            && light.brightness.is_finite()
+        {
+            light.brightness.max(0.)
+        } else {
+            0.
+        };
+    }
 }
 
 impl From<Profile> for Climate {
@@ -29,6 +63,11 @@ impl From<Profile> for Climate {
             Vec3::new(linear.red, linear.green, linear.blue)
         };
         Self {
+            cursor: Vec2::ZERO,
+            light_radii: Vec2::ZERO,
+            brightness: 0.,
+            prop: Vec4::ZERO,
+            canopy_axes: [Vec4::ZERO; 2],
             sky: rgb(p.sky).extend(p.density.clamp(0., 3.)),
             climate: Vec4::new(
                 p.temperature,
@@ -51,7 +90,7 @@ pub struct Surface {
     /// Body-local light direction and shader layer selector.
     #[uniform(1)]
     pub sun_layer: Vec4,
-    /// Animation seconds, cloud toggle or star activity, seed offset and kelvin.
+    /// Animation seconds, cloud mode (0 off, 1 full, 2 fast) or star activity, seed offset and kelvin.
     #[uniform(2)]
     pub weather: Vec4,
     /// Tiled rock slope and tone texture.
@@ -74,7 +113,7 @@ pub struct Surface {
     /// Wave and tide uniforms for the current tick.
     #[uniform(10)]
     pub ocean: crate::Ocean,
-    /// Spatially indexed river segment buffer.
+    /// Legacy binding reused for optional local canopy coverage. River flow lives in the mesh.
     #[storage(11, read_only)]
     pub rivers: Handle<bevy::render::storage::ShaderBuffer>,
     /// Peak elevations for cloud clearance, shared by ground and sky.
@@ -259,6 +298,74 @@ pub fn cloud_relief(mesh: &Mesh) -> Image {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn prop_and_canopy_overrides_are_local_to_the_body_material() {
+        let mut ground = Climate::from(Profile::default());
+        ground.set_light(crate::SurfaceLight {
+            cursor: Some(Vec2::splat(500.)),
+            ..default()
+        });
+        let axes = [Vec4::X, Vec4::Z];
+        ground.set_canopy(axes);
+        let mut prop = ground.clone();
+        prop.set_prop(Vec3::new(0.2, 0.4, 0.6));
+        assert_eq!(prop.prop, Vec4::new(0.2, 0.4, 0.6, 1.));
+        assert_eq!(ground.prop, Vec4::ZERO);
+        assert_eq!(ground.canopy_axes, axes);
+        assert_eq!(prop.cursor, ground.cursor);
+        assert_eq!(prop.brightness, ground.brightness);
+        let reset = Climate::from(Profile::default());
+        assert_eq!(reset.canopy_axes, [Vec4::ZERO; 2]);
+    }
+
+    #[test]
+    fn cursor_light_preserves_physical_pixels_and_switches_off() {
+        let mut climate = Climate::from(Profile::default());
+        let mut light = crate::SurfaceLight::default();
+        climate.set_light(light);
+        assert_eq!(climate.brightness, 0.);
+        for pixel in [Vec2::ZERO, Vec2::new(1280.25, 752.5)] {
+            light.cursor = Some(pixel);
+            climate.set_light(light);
+            assert_eq!(climate.cursor, pixel);
+            assert_eq!(climate.light_radii, Vec2::new(0.1, 0.15));
+            assert_eq!(climate.brightness, 0.55);
+        }
+        light.cursor = None;
+        climate.set_light(light);
+        assert_eq!(climate.brightness, 0.);
+    }
+
+    #[test]
+    fn invalid_beam_settings_disable_the_light() {
+        let mut climate = Climate::from(Profile::default());
+        let light = crate::SurfaceLight {
+            cursor: Some(Vec2::ONE),
+            ..default()
+        };
+        for invalid in [
+            crate::SurfaceLight {
+                screen_radius: 0.,
+                ..light
+            },
+            crate::SurfaceLight {
+                max_ground_radius: -1.,
+                ..light
+            },
+            crate::SurfaceLight {
+                brightness: f32::INFINITY,
+                ..light
+            },
+            crate::SurfaceLight {
+                cursor: Some(Vec2::NAN),
+                ..light
+            },
+        ] {
+            climate.set_light(invalid);
+            assert_eq!(climate.brightness, 0.);
+        }
+    }
+
     #[test]
     fn cloud_relief_covers_summits_on_both_hemispheres() {
         let mesh = crate::World::default().mesh(crate::Body::Planet, 56);

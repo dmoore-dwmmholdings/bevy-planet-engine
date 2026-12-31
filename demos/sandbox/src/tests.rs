@@ -135,7 +135,7 @@ fn planet_preserves_custom_biomes_at_launch() {
     assert_eq!(world.profile.weather.speed, 1.25);
     assert_eq!(world.profile.water.tides, 1.5);
     assert_eq!(world.profile.water.wind_m_s, 12.);
-    assert_eq!(world.profile.water.radius_m, 250_000.);
+    assert_eq!(world.profile.physics.radius_m, 250_000.);
     workshop.apply(world);
     act(&mut app, &[Action::Launch]);
     let id = app.world().resource::<Workshop>().placed[2];

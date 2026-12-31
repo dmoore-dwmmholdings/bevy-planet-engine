@@ -12,6 +12,25 @@ Click either world to send the courier there. Click again in midair to change it
 
 ![The cyan courier above its landing site on the Moon](rts.png)
 
+## Reveal terrain under the cursor
+
+**Unreleased migration from 0.1.1.** The lighting code in `surface.wesl` has changed. When upgrading, remove the flashlight shader patch and its terrain `MeshTag` system together. Register this system with `.add_systems(Update, follow_cursor)` after adding `PlanetPlugin`.
+
+```rust
+use bevy::{prelude::*, window::PrimaryWindow};
+use bevy_planet_engine::SurfaceLight;
+
+fn follow_cursor(window: Single<&Window, With<PrimaryWindow>>, mut light: ResMut<SurfaceLight>) {
+    light.cursor = window.physical_cursor_position();
+}
+```
+
+The light starts off. Passing `None` turns it off again. Use physical pixels from the top left of the render target, including any viewport offset. All planet views share this resource. The renderer uses the existing per-frame uniform update, so cursor motion leaves mesh and material handles alone.
+
+The defaults give a radius of 10% of viewport height, capped at approximately 0.15 planet radii using the local pixel footprint. The beam stays at 55% of direct sunlight through the inner 55% of its radius, then fades smoothly. Daylight suppresses it. The beam reveals relief and water colors visually. Your game still controls unit visibility and picking.
+
+For cheaper clouds from orbit, insert `bevy_planet_engine::CloudQuality::Fast` as a resource. This uses ten view samples, estimates interior shading from local density and reduces ground shadow samples from six to two. Expect more grain and less depth in the clouds. `CloudQuality::Full` remains the default. `SkySettings.clouds = false` disables both modes.
+
 ## Remember a place on a moving world
 
 A point in scene coordinates is already out of date by the time the courier arrives. Instead, the example stores the body and a direction from its center. Imagine drawing a line from the moon's core through the crater. That line turns with the moon, so the direction stays the same in the moon's own coordinates.

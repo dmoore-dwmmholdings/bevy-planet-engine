@@ -16,7 +16,7 @@ pub struct WeatherSettings {
     pub haze: f32,
     /// Relative optical density of the low, middle and high planetary cloud decks.
     pub cloud_layers: Vec3,
-    /// Nominal cloud base above sea level in planetary radii (0.018 to 0.029).
+    /// Nominal cloud base as a fraction of atmosphere height (18/70 to 29/70).
     pub cloud_base: f32,
     /// Weather seconds and wind radians at time zero, for continuous rate edits.
     pub offsets: Vec2,
@@ -29,7 +29,7 @@ impl Default for WeatherSettings {
             speed: 1.,
             haze: 1.,
             cloud_layers: Vec3::ONE,
-            cloud_base: 0.024,
+            cloud_base: 24. / 70.,
             offsets: Vec2::ZERO,
         }
     }
@@ -68,12 +68,25 @@ pub struct WeatherFrame {
     pub systems: [Vec4; 4],
     /// Weather time in seconds, wind displacement in radians, haze and cloud cover.
     pub state: Vec4,
-    /// Low, middle and high extinction multipliers and nominal base altitude.
+    /// Low, middle and high extinction multipliers and nominal base in planet radii.
     pub layers: Vec4,
+    /// Shell depth, outer radius, vertical stretch and inverse stretch for optical integration.
+    pub air: Vec4,
+    /// Middle and high deck bounds in planet radii.
+    pub decks: Vec4,
+    /// Ordinary and storm cloud ceilings in planet radii.
+    pub tops: Vec2,
 }
 impl World {
     /// Seek directly to a time in seconds. No integration history is required.
     pub fn weather(&self, seconds: f32) -> WeatherFrame {
+        let a = self.atmosphere();
+        if a.height_m == 0. {
+            return WeatherFrame::default();
+        }
+        let c = a.cloud_layers;
+        let radius = self.profile.physics.radius();
+        let stretch = a.height_radii / 0.07;
         let settings = self.profile.weather;
         let [t, drift] = settings.clock(seconds).to_array();
         let water = self.profile.clouds.clamp(0., 2.);
@@ -98,7 +111,10 @@ impl World {
         });
         WeatherFrame {
             systems,
-            layers: layers.extend(settings.cloud_base.clamp(0.018, 0.029)),
+            layers: layers.extend(c.low_base_m / radius),
+            air: Vec4::new(a.height_radii, a.outer_radius, stretch, stretch.recip()),
+            decks: Vec4::new(c.middle_m[0], c.middle_m[1], c.high_m[0], c.high_m[1]) / radius,
+            tops: Vec2::new(c.low_top_m, c.storm_top_m) / radius,
             state: Vec4::new(t, drift, settings.haze.clamp(0., 3.), water),
         }
     }
@@ -170,9 +186,10 @@ mod tests {
     fn cloud_decks_are_independent_and_bounded() {
         let mut w = World::default();
         w.profile.weather.cloud_layers = Vec3::new(-1., 0.5, 3.);
-        w.profile.weather.cloud_base = 0.1;
+        w.profile.weather.cloud_base = 1.;
         let frame = w.weather(12.);
-        assert_eq!(frame.layers, Vec4::new(0., 0.5, 2., 0.029));
+        assert_eq!(frame.layers.truncate(), Vec3::new(0., 0.5, 2.));
+        assert!((frame.layers.w / frame.air.x - 29. / 70.).abs() < 1e-6);
         assert!(frame.systems.iter().all(|s| s.w == 0.));
         assert!(w.same_landscape(&World::default()));
     }

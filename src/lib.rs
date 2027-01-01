@@ -86,7 +86,9 @@
 //! # Explore further
 //!
 //! * To find the point under the cursor, pass a camera ray to
-//!   [`CelestialBody::map_hit`] and sample the resulting [`MapHit::direction`].
+//!   [`CelestialBody::map_hit`] for the reference sphere. For precise picking use
+//!   [`GroundIndex::raycast`] on displayed terrain or [`CollisionTile::raycast`]
+//!   on the simulation grid. [`Deformation::surface`] includes live damage.
 //! * For a close flight over the surface, tune [`LodSettings`]. You can exclude
 //!   a second camera from refinement by adding [`IgnoreTerrainLod`].
 //! * To put a moon in orbit, add [`GravityPlugin`] and give each participating
@@ -99,12 +101,14 @@ pub use bake::PlanetBake;
 mod branches;
 pub use branches::Branch;
 mod channels;
+mod collision;
 mod hydrology;
-pub use hydrology::{Crossing, WaterInfo, WaterKind};
+pub use collision::{CollisionTile, TerrainHit};
+pub use hydrology::{Crossing, SurfaceQuery, WaterInfo, WaterKind};
 mod lakes;
 pub use lakes::Lake;
 pub mod deformation;
-pub use deformation::{Deformation, Impact};
+pub use deformation::{Deformation, Impact, TerrainRevision, Tread};
 mod contact;
 pub use contact::{
     ContactError, ContactPatch, GroundIndex, GroundSeat, OrientedFootprint, SurfaceProbe,
@@ -154,11 +158,12 @@ pub use site::{MapHit, SurfaceSite};
 pub mod prelude {
     pub use crate::{
         AtmosphereHeight, Body, BodyKind, CanopyMask, CelestialBody, CloudAltitudes, CloudQuality,
-        ContactError, ContactPatch, Deformation, Gravity, GravityMember, GravityPlugin,
-        GroundIndex, GroundSeat, IgnoreTerrainLod, Impact, LodSettings, MapHit, OrientedFootprint,
-        PlanetPhysics, PlanetPlugin, Preset, Profile, PropDetail, PropPalette, PropPresentation,
-        ResolvedAtmosphere, SkySettings, Starfield, SurfaceLight, SurfaceProbe, SurfaceSampler,
-        SurfaceSite, Terrain, TerrainLod, TerrainRefinement, UprightFootprint, Velocity,
+        CollisionTile, ContactError, ContactPatch, Deformation, Gravity, GravityMember,
+        GravityPlugin, GroundIndex, GroundSeat, IgnoreTerrainLod, Impact, LodSettings, MapHit,
+        OrientedFootprint, PlanetPhysics, PlanetPlugin, Preset, Profile, PropDetail, PropPalette,
+        PropPresentation, ResolvedAtmosphere, SkySettings, Starfield, SurfaceLight, SurfaceProbe,
+        SurfaceQuery, SurfaceSampler, SurfaceSite, Terrain, TerrainHit, TerrainLod,
+        TerrainRefinement, TerrainRevision, Tread, UprightFootprint, Velocity,
         World as PlanetWorld,
     };
 }

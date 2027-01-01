@@ -190,6 +190,7 @@ fn surface(shared: &Materials, layer: f32) -> Surface {
         forecast: default(),
         relief: None,
         rivers: shared.empty.clone(),
+        treads: shared.empty.clone(),
         planet: None,
         ocean: default(),
         inverse_rotation: Vec4::W,

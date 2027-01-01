@@ -1,6 +1,6 @@
 //! Local, camera-independent gameplay queries against generated water.
 use crate::{
-    Branch, SurfaceSampler,
+    Branch, Deformation, SurfaceProbe, SurfaceSampler, SurfaceSite,
     channels::{LAKE, STEPS, Segment},
 };
 use bevy::prelude::*;
@@ -91,7 +91,56 @@ impl SurfaceSampler {
             .map_or(&[], |b| &b.get().unwrap().branches)
     }
 
-    fn water_segment(&self, p: Dir3) -> (WaterInfo, Option<&Segment>) {
+    /// Borrow the original generated surface with no damage.
+    pub fn surface(&self) -> SurfaceQuery<'_> {
+        SurfaceQuery {
+            base: self,
+            layer: None,
+        }
+    }
+
+    /// Classify water on the original bake.
+    pub fn water_at(&self, point: Dir3) -> WaterInfo {
+        self.surface().water_at(point)
+    }
+    /// Test local vessel clearance on the original bake.
+    pub fn navigable(&self, point: Dir3, draft_m: f32, beam_m: f32) -> bool {
+        self.surface().navigable(point, draft_m, beam_m)
+    }
+    /// Find crossing candidates on the original bake.
+    pub fn crossing(&self, point: Dir3) -> Option<Crossing> {
+        self.surface().crossing(point)
+    }
+}
+
+/// Borrowed, camera-independent view of a body at a simulation tick.
+/// Use [Deformation::surface] to include damage. Water levels and flow paths
+/// remain baked. Crossings and draft checks use the current bed.
+#[derive(Clone, Copy)]
+pub struct SurfaceQuery<'a> {
+    pub(crate) base: &'a SurfaceSampler,
+    pub(crate) layer: Option<&'a Deformation>,
+}
+
+impl SurfaceQuery<'_> {
+    /// Reference radius for converting distances to meters.
+    pub fn physical_radius(&self) -> f32 {
+        self.base.physical_radius()
+    }
+    /// Bed height and mean depth in fractions of the reference radius.
+    pub fn site(&self, p: Dir3) -> SurfaceSite {
+        self.adjust(self.base.site(p))
+    }
+    pub(crate) fn adjust(&self, s: SurfaceSite) -> SurfaceSite {
+        self.layer
+            .map_or(s, |l| l.adjust(s, self.base.has_sea_level()))
+    }
+    /// Fit the support plane to the current bed, independent of camera detail.
+    pub fn probe(&self, p: Dir3, radius: f32) -> Option<SurfaceProbe> {
+        self.base.probe_with(p, radius, |d| self.site(d))
+    }
+
+    fn water_segment(&self, p: Dir3) -> (SurfaceSite, WaterInfo, Option<&Segment>) {
         let radius = self.physical_radius();
         let mut info = WaterInfo {
             kind: WaterKind::Dry,
@@ -100,25 +149,31 @@ impl SurfaceSampler {
             grade: 0.,
             speed_m_s: 0.,
         };
-        let Some(map) = self.channels.as_ref().and_then(|b| b.get()) else {
-            info.depth_m = self.site(p).depth * radius;
+        let Some(map) = self.base.channels.as_ref().and_then(|b| b.get()) else {
+            let site = self.site(p);
+            info.depth_m = site.depth * radius;
             if info.depth_m > 0. {
                 info.kind = WaterKind::Ocean;
             }
-            return (info, None);
+            return (site, info, None);
         };
-        let (_, depth, id) = map.locate(*p, self.raw(*p).x);
-        info.depth_m = depth * radius;
-        if depth <= 0. {
-            return (info, None);
+        let (elevation, depth, id) = map.locate(*p, self.base.raw(*p).x);
+        let site = self.adjust(SurfaceSite {
+            direction: p,
+            elevation,
+            depth,
+        });
+        info.depth_m = site.depth * radius;
+        if site.depth <= 0. {
+            return (site, info, None);
         }
         let Some(id) = id else {
             info.kind = WaterKind::Ocean;
-            return (info, None);
+            return (site, info, None);
         };
         if id & LAKE != 0 {
             info.kind = WaterKind::Lake((id ^ LAKE) as usize);
-            return (info, None);
+            return (site, info, None);
         }
         let s = &map.segments[id as usize];
         let reach = id as usize / STEPS;
@@ -134,12 +189,12 @@ impl SurfaceSampler {
         info.speed_m_s = reaches[parent].speed_m_s;
         info.width_m = Some(2. * radius * s.a.width.lerp(s.b.width, s.nearest(*p).0));
         info.grade = s.grade();
-        (info, Some(s))
+        (site, info, Some(s))
     }
 
     /// Classify water using the same winning channel and bed as site().
     pub fn water_at(&self, point: Dir3) -> WaterInfo {
-        self.water_segment(point).0
+        self.water_segment(point).1
     }
 
     /// Local navigation clearance in meters, sampled at the center and
@@ -148,7 +203,7 @@ impl SurfaceSampler {
         if !draft_m.is_finite() || !beam_m.is_finite() || draft_m < 0. || beam_m < 0. {
             return false;
         }
-        let map = self.channels.as_ref().and_then(|b| b.get());
+        let map = self.base.channels.as_ref().and_then(|b| b.get());
         let clear = |p| {
             let w = self.water_at(p);
             w.depth_m > 0.
@@ -175,9 +230,9 @@ impl SurfaceSampler {
     /// open water, junctions and whitewater. Test the returned span and
     /// slope limits against the intended bridge or unit.
     pub fn crossing(&self, point: Dir3) -> Option<Crossing> {
-        let (info, s) = self.water_segment(point);
+        let (_, info, s) = self.water_segment(point);
         let s = s?;
-        let map = self.channels.as_ref()?.get()?;
+        let map = self.base.channels.as_ref()?.get()?;
         let channel = match info.kind {
             WaterKind::River(i) => i,
             WaterKind::Branch(i) => map.network.reaches().len() + i,
@@ -206,7 +261,7 @@ impl SurfaceSampler {
         let mut depth_m = 0f32;
         for i in -15..=16 {
             let p = at(i);
-            let w = self.water_at(p);
+            let (site, w, _) = self.water_segment(p);
             if (w.kind != WaterKind::Dry && w.kind != info.kind)
                 || (i.abs() <= 10 && w.kind == WaterKind::Dry)
                 || w.grade >= 0.13
@@ -214,7 +269,6 @@ impl SurfaceSampler {
             {
                 return None;
             }
-            let site = self.site(p);
             depth_m = depth_m.max(w.depth_m);
             slope = slope.max((site.elevation - prev.elevation).abs() * radius * 32. / span_m);
             prev = site;

@@ -188,12 +188,13 @@ fn sync(
         let active = mask.as_deref_mut().filter(|m| m.active);
         let weights = active.as_ref().map_or(&[][..], |m| m.weights.as_slice());
         let changed = active.as_ref().is_some_and(|m| m.weights != m.uploaded);
-        if let Some((buffer, start)) = marks.and_then(|mut layer| {
+        if let Some((buffer, treads, start)) = marks.and_then(|mut layer| {
             layer
                 .bypass_change_detection()
                 .upload(&mut buffers, weights, changed)
         }) {
             ground.rivers = buffer;
+            ground.treads = treads;
             ground.climate.set_deformation(start);
             if let Some(mask) = active {
                 ground.climate.set_canopy(mask.axes);
@@ -241,6 +242,7 @@ mod tests {
             forecast: default(),
             ocean: default(),
             rivers: default(),
+            treads: default(),
             relief: None,
             planet: None,
             blend: false,

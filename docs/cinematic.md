@@ -4,6 +4,8 @@ Run `cargo run --locked --release -p cinematic` from the repository root. The to
 
 Press **Space** to pause or resume, or use **←** and **→** to change shots. When you jump to a different time, the weather and the rotation of each world follow the camera's clock.
 
+Run `cargo run --locked --release -p cinematic -- --convoy` for the [interactive river crossing](interactive-terrain.md). It has its own controls and fixed simulation clock. The original seekable desert crossing remains shot 13 of the tour.
+
 ## Playback quality
 
 Interactive playback uses the fast cloud shader and renders up to roughly one million pixels without multisampling. The scene scales to the window, preserving its aspect ratio. The tradeoff is softer edges and more grain in thin clouds. Vehicle contact, terrain detail settings, weather and replay timing are unchanged.

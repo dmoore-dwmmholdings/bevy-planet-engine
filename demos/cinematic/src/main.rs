@@ -3,6 +3,7 @@ mod air;
 mod benchmark;
 #[path = "../../common.rs"]
 mod common;
+mod convoy;
 mod crossing;
 mod playback;
 use bevy::prelude::*;
@@ -23,8 +24,10 @@ struct Spin(f32);
 
 fn main() -> AppExit {
     let mut quality = None;
+    let mut convoy = false;
     let mut app = common::demo("Bevy Planet Engine  /  Cinematic", |arg| {
         match arg {
+            "--convoy" => convoy = true,
             "--native" => quality = Some(true),
             "--preview" => quality = Some(false),
             _ => return false,
@@ -32,6 +35,9 @@ fn main() -> AppExit {
         true
     });
     let native = quality.unwrap_or(app.world().resource::<Playback>().capture.is_some());
+    if convoy {
+        return convoy::run(app, native);
+    }
     playback::install(&mut app, native);
     if native {
         air::install(&mut app);

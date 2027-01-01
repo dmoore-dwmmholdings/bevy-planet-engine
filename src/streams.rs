@@ -623,6 +623,7 @@ mod tests {
                 forecast: default(),
                 relief: None,
                 rivers: default(),
+                treads: default(),
                 planet: Some(world),
                 ocean: default(),
                 inverse_rotation: Vec4::W,

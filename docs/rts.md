@@ -57,6 +57,8 @@ The flight is a simple arc that shows where the order leads. Your movement syste
 
 Attach `Deformation` to a planet or moon. Use `layer.site(&terrain, direction)` in place of `terrain.site(direction)` for units crossing damaged ground. Read the [RTS handoff](deformation.md) for terrain contacts, localized collision updates, tread wear, save state and performance measurements.
 
+For live ford, draft and depth checks use `layer.surface(&terrain)` after applying the current tick’s impacts. Keep a `CollisionTile` per active region for terrain raycasts. See the [convoy mission](interactive-terrain.md) for the update order, local A* routing and failure handling.
+
 ## Travel along the ground
 
 To move across one world, interpolate along the shortest arc between two directions and sample the terrain under each new position. This step assumes the route is clear.

@@ -11,6 +11,14 @@ Generate planets, moons and stars in Bevy. Start with a seed and a few settings,
 
 [API reference](https://docs.rs/bevy-planet-engine) · [Viewer guide](https://github.com/dmoore-dwmmholdings/bevy-planet-engine/blob/main/GUIDE.md) · [Cinematic tour](https://github.com/dmoore-dwmmholdings/bevy-planet-engine/blob/main/docs/cinematic.md) · [Examples](https://github.com/dmoore-dwmmholdings/bevy-planet-engine/tree/main/examples)
 
+## Interactive terrain in 0.4
+
+Try the [convoy mission](https://github.com/dmoore-dwmmholdings/bevy-planet-engine/blob/main/docs/interactive-terrain.md) from the source checkout with `cargo run --release --locked -p cinematic -- --convoy`. Redirect the column, strike the ground and watch it replan around the crater.
+
+Use `layer.surface(&sampler)` for gameplay queries that account for battle damage. Reuse a `CollisionTile` for headless ground hits and a `GroundIndex` for picking displayed terrain. Each body can retain 32,768 physical strikes and 32,768 live tread strokes.
+
+**Upgrading from 0.3.x** — The baked planet and scatter formats are unchanged. If you construct `material::Surface` directly, initialize its new `treads` handle with the same empty buffer as `rivers`. Custom shader forks need the updated binding 11 header and read-only tread storage at binding 14. The plugin handles both automatically.
+
 ## Upgrading from 0.2.x
 
 - Regenerate BPEPLN04 planet caches. Version 0.3 writes BPEPLN05 because river paths and carved beds have changed.
@@ -28,7 +36,7 @@ For a Bevy 0.20.1 project, run `cargo add bevy-planet-engine`. If you're startin
 ```toml
 [dependencies]
 bevy = "0.20.1"
-bevy-planet-engine = "0.3.0"
+bevy-planet-engine = "0.4.0"
 ```
 
 Let's start with a chain of islands. The Lagoon preset gives you warm shallows and a turquoise sky. The seed determines where the islands form, so you can come back to the same coastline as you experiment.

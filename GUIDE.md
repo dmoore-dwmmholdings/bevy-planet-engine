@@ -200,6 +200,8 @@ For the [terrain deformation demo](docs/deformation.md), run `cargo run --locked
 
 The [shot list](docs/cinematic.md) gives the start time of each scene and explains how to save a frame. For a closer look at the Sun, the [stellar rendering notes](docs/stars.md) cover granulation, limb darkening and sunspots.
 
+For an interactive [convoy mission](docs/interactive-terrain.md), run `cargo run --locked --release -p cinematic -- --convoy`. The column will try to cross a river and reach the marker. Click to redirect it or right-click to launch a shell. Press **Tab** to change views.
+
 ## Orbit Workshop
 
 ![Inspecting a planet with both panels open](docs/workshop.png)
@@ -219,7 +221,7 @@ You can bring the world you designed in the viewer into your own Bevy scene. Sta
 ```toml
 [dependencies]
 bevy = "0.20.1"
-bevy-planet-engine = "0.3.0"
+bevy-planet-engine = "0.4.0"
 ```
 
 If your app already has a 3D camera, call `add_worlds` after you register `DefaultPlugins`. The plugin uses that camera and leaves the controls to you.

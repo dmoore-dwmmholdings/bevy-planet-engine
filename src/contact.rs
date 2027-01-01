@@ -532,10 +532,76 @@ impl GroundIndex {
         radius: f32,
         mut check: impl FnMut([Vec3; 3], bool) -> Result<(), ContactError>,
     ) -> Result<(), ContactError> {
+        let [x, y, up] = frame.transpose().to_cols_array_2d().map(Vec3::from);
+        self.visit_triangles(
+            eye,
+            |center, e| {
+                let c = frame * (center - origin);
+
+                // A radial offset barely changes the projected footprint near
+                // radial up. Bound its projection to avoid pruning tilted seats.
+                let mut r = radius + 1e-6;
+                if let Some(field) = &self.craters {
+                    let transverse = (frame * center).truncate().length() + e.length();
+                    let min_len = (center.length() - e.length()).max(1e-6);
+                    r += field.bound * (transverse / min_len).min(1.);
+                }
+                !(center.dot(up) + up.abs().dot(e) <= 0.
+                    || c.x.abs() > r + x.abs().dot(e)
+                    || c.y.abs() > r + y.abs().dot(e))
+            },
+            |drawn, shore| {
+                if drawn.iter().all(|v| v.dot(up) <= 0.) {
+                    return Ok(());
+                }
+                check(drawn.map(|v| frame * (v - origin)), shore)
+            },
+        )
+    }
+
+    /// First hit on the displayed terrain triangles, including camera morph
+    /// and physical craters. Both the ray and the rendering eye must be in
+    /// unit body coordinates. Ignores river ribbons, waves and props.
+    /// For camera-independent simulation use [crate::CollisionTile::raycast].
+    pub fn raycast(&self, ray: Ray3d, eye: Vec3, max_distance: f32) -> Option<crate::TerrainHit> {
+        if !ray.origin.is_finite() || max_distance.is_nan() || max_distance < 0. {
+            return None;
+        }
+        let o = ray.origin.as_dvec3();
+        let d = ray.direction.as_dvec3();
+        let margin = Vec3::splat(1e-6 + self.craters.as_ref().map_or(0., |c| c.bound));
+        let mut hit = None;
+        let mut far = max_distance as f64;
+        self.visit_triangles(
+            eye,
+            |center, ext| {
+                crate::collision::Bounds {
+                    lo: center - ext - margin,
+                    hi: center + ext + margin,
+                }
+                .intersects(o, d, max_distance as f64)
+            },
+            |tri, _| {
+                if let Some(next) = crate::collision::intersection(tri, o, d, far) {
+                    far = next.distance as f64;
+                    hit = Some(next);
+                }
+                Ok(())
+            },
+        )
+        .ok()?;
+        hit
+    }
+
+    fn visit_triangles(
+        &self,
+        eye: Vec3,
+        intersects: impl Fn(Vec3, Vec3) -> bool,
+        mut check: impl FnMut([Vec3; 3], bool) -> Result<(), ContactError>,
+    ) -> Result<(), ContactError> {
         if !eye.is_finite() || eye.length_squared() == 0. {
             return Err(ContactError::InvalidInput);
         }
-        let [x, y, up] = frame.transpose().to_cols_array_2d().map(Vec3::from);
         // Volcanic planets clip submerged beds but skip wave displacement.
         let shoreline = self.shoreline;
         for (part, cut) in
@@ -547,20 +613,7 @@ impl GroundIndex {
             while len > 0 {
                 len -= 1;
                 let node = &part.nodes[stack[len]];
-                let c = frame * (node.center - origin);
-                let e = node.extent;
-                // A radial offset barely changes the projected footprint near
-                // radial up. Bound its projection to avoid pruning tilted seats.
-                let mut r = radius + 1e-6;
-                if let Some(field) = &self.craters {
-                    let transverse = (frame * node.center).truncate().length() + e.length();
-                    let min_len = (node.center.length() - e.length()).max(1e-6);
-                    r += field.bound * (transverse / min_len).min(1.);
-                }
-                if node.center.dot(up) + up.abs().dot(e) <= 0.
-                    || c.x.abs() > r + x.abs().dot(e)
-                    || c.y.abs() > r + y.abs().dot(e)
-                {
+                if !intersects(node.center, node.extent) {
                     continue;
                 }
                 if let Some(children) = node.children {
@@ -594,10 +647,7 @@ impl GroundIndex {
                             pos + dir * offset
                         }
                     });
-                    if drawn.iter().all(|v| v.dot(up) <= 0.) {
-                        continue;
-                    }
-                    check(drawn.map(|v| frame * (v - origin)), shore)?;
+                    check(drawn, shore)?;
                 }
             }
         }
@@ -953,6 +1003,11 @@ mod tests {
             let normal = (b - a).cross(c - a).normalize();
             let height = a.dot(normal) / normal.z;
             let seat = index.seat(Dir3::Z, eye, TREE).unwrap();
+            let expected = Vec3::Z * height as f32;
+            let ray = Ray3d::new(eye, Dir3::new(expected - eye).unwrap());
+            let hit = index.raycast(ray, eye, 1.).unwrap();
+            assert!(hit.point.distance(expected) < 5e-7);
+            assert!(index.raycast(ray, eye, hit.distance * 0.9).is_none());
             assert!((height - (seat.position.z + seat.sink) as f64).abs() < 5e-7);
         }
     }

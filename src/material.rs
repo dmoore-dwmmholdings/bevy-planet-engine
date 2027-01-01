@@ -139,6 +139,9 @@ pub struct Surface {
     /// Optional canopy coverage and indexed terrain marks. River flow lives in the mesh.
     #[storage(11, read_only)]
     pub rivers: Handle<bevy::render::storage::ShaderBuffer>,
+    /// Independent tread table. Use the same empty buffer as rivers at initialization.
+    #[storage(14, read_only)]
+    pub treads: Handle<bevy::render::storage::ShaderBuffer>,
     /// Peak elevations for cloud clearance, shared by ground and sky.
     #[texture(12)]
     #[sampler(13)]

@@ -225,7 +225,7 @@ pub(super) fn stage(
 const COLS: usize = 18;
 const ROWS: usize = 10;
 
-fn shadow_mesh() -> Mesh {
+pub(super) fn shadow_mesh() -> Mesh {
     use bevy::{
         asset::RenderAssetUsages,
         mesh::{Indices, PrimitiveTopology},
@@ -278,7 +278,7 @@ fn shadow(
     Transform::from_translation(center)
 }
 
-fn vehicle() -> [Mesh; 4] {
+pub(super) fn vehicle() -> [Mesh; 4] {
     let block =
         |p: [f32; 3], s: [f32; 3]| Mesh::from(Cuboid::from_size(s.into())).translated_by(p.into());
     let mut tracks = block([0., 0., 1.15], [6.6, 3.6, 0.82]);

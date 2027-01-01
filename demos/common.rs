@@ -34,7 +34,8 @@ pub fn demo(title: &str, mut option: impl FnMut(&str) -> bool) -> App {
             .set(bevy::render::RenderPlugin {
                 // Do not capture the panels while the volume shader is still compiling.
                 synchronous_pipeline_compilation: playback.capture.is_some()
-                    || std::env::var_os("BPE_TOUR_BENCH").is_some(),
+                    || std::env::var_os("BPE_TOUR_BENCH").is_some()
+                    || std::env::var_os("BPE_CONVOY_BENCH").is_some(),
                 ..default()
             })
             .set(WindowPlugin {

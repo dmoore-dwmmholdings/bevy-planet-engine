@@ -26,6 +26,8 @@ struct Climate {
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(11) var<storage,read> marks: array<f32>;
 
+@group(constants::MATERIAL_BIND_GROUP) @binding(14) var<storage,read> treads: array<f32>;
+
 fn painted_crowns(p:vec3f)->f32 {
     let x=env.canopy_axes[0];
     let y=env.canopy_axes[1];
@@ -40,18 +42,29 @@ fn painted_crowns(p:vec3f)->f32 {
 fn mark_xyz(i:u32)->vec3f {
     return vec3f(marks[i],marks[i+1u],marks[i+2u]);
 }
-fn mark_range(p:vec3f, layer:u32, scale:f32)->vec2u {
-    let base=u32(marks[u32(env.style.w)-1u+layer]);
-    if base==0u || any(p<mark_xyz(base+1u)) || any(p>mark_xyz(base+4u)) {return vec2u(0u);}
+fn mark_bucket(p:vec3f,scale:f32,mask:u32)->u32 {
     let k=vec3u(floor(p*scale)+32768.);
-    let h=(k.x*73856093u)^(k.y*19349663u)^(k.z*83492791u);
-    let i=base+7u+(h&u32(marks[base]));
+    return ((k.x*73856093u)^(k.y*19349663u)^(k.z*83492791u))&mask;
+}
+fn tread_xyz(i:u32)->vec3f {
+    return vec3f(treads[i],treads[i+1u],treads[i+2u]);
+}
+fn tread_range(p:vec3f)->vec2u {
+    let base=u32(treads[0]);
+    if base==0u || any(p<tread_xyz(base+1u)) || any(p>tread_xyz(base+4u)) {return vec2u(0u);}
+    let i=base+7u+mark_bucket(p,treads[1],u32(treads[base]));
+    return vec2u(u32(treads[i]),u32(treads[i+1u]));
+}
+fn mark_range(p:vec3f)->vec2u {
+    let base=u32(marks[u32(env.style.w)-1u]);
+    if base==0u || any(p<mark_xyz(base+1u)) || any(p>mark_xyz(base+4u)) {return vec2u(0u);}
+    let i=base+7u+mark_bucket(p,marks[u32(env.style.w)],u32(marks[base]));
     return vec2u(u32(marks[i]),u32(marks[i+1u]));
 }
 
 // Radial offset applied after the LOD morph. Match Impact::offset.
 fn excavation(p:vec3f)->f32 {
-    let span=mark_range(p,0u,marks[u32(env.style.w)+2u]);
+    let span=mark_range(p);
     var displacement=0.;
     for(var j=span.x;j<span.y;j++){
         let i=u32(marks[j]);
@@ -70,7 +83,7 @@ fn imprint(p:vec3f, pixel:f32)->Imprint {
     var result:Imprint;
     result.tint=1.;
     if env.style.w==0. || env.prop.w>0. {return result;}
-    let hits=mark_range(p,0u,marks[u32(env.style.w)+2u]);
+    let hits=mark_range(p);
     for(var j=hits.x;j<hits.y;j++){
         let i=u32(marks[j]);
         let radius=marks[i+3u];
@@ -99,16 +112,16 @@ fn imprint(p:vec3f, pixel:f32)->Imprint {
     }
     // A swept capsule per belt. Use the strongest contribution at joints
     // to avoid dark seams and carry the tread phase across the join.
-    let tracks=mark_range(p,1u,marks[u32(env.style.w)+1u]);
+    let tracks=tread_range(p);
     var best=0.;
     var rut=vec3f(0.);
     var shade=1.;
     for(var j=tracks.x;j<tracks.y;j++){
-        let i=u32(marks[j]);
-        let width=marks[i+3u];
+        let i=u32(treads[j]);
+        let width=treads[i+3u];
         if pixel>=width {continue;}
-        let a=mark_xyz(i);
-        let line=mark_xyz(i+4u)-a;
+        let a=tread_xyz(i);
+        let line=tread_xyz(i+4u)-a;
         let len=length(line);
         let along=line/len;
         let v=p-a;
@@ -118,11 +131,11 @@ fn imprint(p:vec3f, pixel:f32)->Imprint {
         if lateral>0.8 {continue;}
         let grain=noise(p*94900.)-0.5;
         let d=lateral+0.065*grain;
-        let fade=marks[i+8u]*(1.-smoothstep(0.32,1.,pixel/width));
+        let fade=treads[i+8u]*(1.-smoothstep(0.32,1.,pixel/width));
         let weight=fade*(1.-smoothstep(0.48,0.77,d));
         if weight*(1.-0.5*lateral)<=best {continue;}
         best=weight*(1.-0.5*lateral);
-        let phase=((marks[i+7u]+s)/width-0.38*lateral)*11.42397;
+        let phase=((treads[i+7u]+s)/width-0.38*lateral)*11.42397;
         let tread=(1.-smoothstep(0.08,0.31,pixel/width))*(1.-smoothstep(0.38,0.5,d));
         let print=smoothstep(-0.2,0.5,cos(phase))*tread;
         let edge=1.-smoothstep(0.,0.11,abs(d-0.51));
